@@ -7,6 +7,13 @@ version (on the earlier 0.x releases, minor versions could carry them).
 
 ## [Unreleased]
 
+## [4.0.2] - 2026-11-30
+
+### Changed
+
+- Updated coverlet.collector to 10.1.1 in the four unit-test projects. GitHub Actions now uses
+  CodeQL 4.39.5, OpenSSF Scorecard 2.6.0, and dependency-review-action 5.0.1.
+
 ## [4.0.1] - 2026-11-16
 
 Maintenance release; no public API or wire-format changes.
@@ -746,7 +753,8 @@ bundles four layered assemblies.
   transaction building, signing and serialization, `Transaction.Deserialize`, and instruction
   decompilation — every wire format validated byte-for-byte against the Rust `solana-sdk`.
 
-[Unreleased]: https://github.com/jecacs/SolSharp/compare/v4.0.1...HEAD
+[Unreleased]: https://github.com/jecacs/SolSharp/compare/v4.0.2...HEAD
+[4.0.2]: https://github.com/jecacs/SolSharp/compare/v4.0.1...v4.0.2
 [4.0.1]: https://github.com/jecacs/SolSharp/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/jecacs/SolSharp/compare/v3.2.0...v4.0.0
 [3.2.0]: https://github.com/jecacs/SolSharp/compare/v3.1.0...v3.2.0
