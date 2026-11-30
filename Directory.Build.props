@@ -19,7 +19,7 @@
   </PropertyGroup>
 
   <PropertyGroup Label="Package metadata">
-    <Version>4.0.1</Version>
+    <Version>4.0.2</Version>
     <Authors>Yevhen Koval</Authors>
     <Product>SolSharp</Product>
     <Title>SolSharp — Solana SDK for .NET</Title>
