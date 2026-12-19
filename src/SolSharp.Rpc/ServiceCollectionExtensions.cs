@@ -25,6 +25,8 @@ public static class ServiceCollectionExtensions
     /// <summary>
     /// Registers <see cref="SolanaRpcClient"/> as a typed <see cref="HttpClient"/> with a standard
     /// resilience pipeline (retry on transient failures and HTTP 429, with backoff and a request timeout).
+    /// The HTTP client timeout and the pipeline's effective total timeout also cover the bounded response-body read;
+    /// the earlier finite deadline wins. A generated nonpositive total timeout disables that pipeline limit.
     /// </summary>
     /// <param name="services">The service collection to add to.</param>
     /// <param name="configure">Configures the <see cref="SolanaRpcOptions"/>.</param>
@@ -68,6 +70,22 @@ public static class ServiceCollectionExtensions
 
         if (configureResilience is not null)
             resilience.Configure(configureResilience);
+
+        // Observe the final configured timeout without invoking a user callback a second time.
+        services.PostConfigure<HttpStandardResilienceOptions>(resilience.PipelineName, static options =>
+        {
+            var totalTimeout = options.TotalRequestTimeout;
+            var timeoutGenerator = totalTimeout.TimeoutGenerator;
+            totalTimeout.TimeoutGenerator = async arguments =>
+            {
+                var timeout = timeoutGenerator is null
+                    ? totalTimeout.Timeout
+                    : await timeoutGenerator(arguments);
+                if (arguments.Context.GetRequestMessage()?.Options.TryGetValue(HttpRequestDeadline.RequestKey, out var deadline) == true)
+                    deadline.LimitTo(timeout);
+                return timeout;
+            };
+        });
 
         resilience.Configure(static options =>
         {

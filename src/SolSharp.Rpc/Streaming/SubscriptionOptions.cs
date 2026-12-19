@@ -15,8 +15,8 @@ internal enum LogsSubscriptionFilterKind
 }
 
 /// <summary>
-/// Effective upstream <c>accountSubscribe</c> configuration. Pinned Agave ignores the other fields present on
-/// its shared HTTP account configuration, so they are intentionally not exposed here.
+/// Effective upstream <c>accountSubscribe</c> configuration. Agave 4.5.0 applies data slices;
+/// older nodes may accept the slice configuration without applying it.
 /// </summary>
 public sealed record AccountSubscriptionOptions
 {
@@ -25,11 +25,19 @@ public sealed record AccountSubscriptionOptions
 
     /// <summary>The commitment level at which account changes are delivered.</summary>
     public Commitment? Commitment { get; init; }
+
+    /// <summary>
+    /// The byte range to return for binary account data; the whole account when <c>null</c>.
+    /// A zero length returns empty data and an offset beyond the account returns empty data.
+    /// Agave 4.5.0 applies this option; older nodes may ignore it. The token-specific <c>jsonParsed</c>
+    /// path ignores slices, including its binary fallback. Other <c>jsonParsed</c> binary fallbacks can be sliced.
+    /// </summary>
+    public DataSlice? DataSlice { get; init; }
 }
 
 /// <summary>
-/// Effective upstream <c>programSubscribe</c> configuration. Pinned Agave applies encoding, commitment, and
-/// filters; its data-slice, context-shape, and sorting fields are accepted but ignored and are not exposed.
+/// Effective upstream <c>programSubscribe</c> configuration. Agave 4.5.0 applies encoding, commitment,
+/// filters, and data slices; older nodes may ignore data slices. Context-shape and sorting fields are not exposed.
 /// </summary>
 public sealed record ProgramSubscriptionOptions
 {
@@ -41,6 +49,15 @@ public sealed record ProgramSubscriptionOptions
 
     /// <summary>Filters every delivered account must satisfy; apply none when <c>null</c>.</summary>
     public IReadOnlyList<AccountFilter>? Filters { get; init; }
+
+    /// <summary>
+    /// The byte range to return for each account's binary data; the whole account when <c>null</c>.
+    /// A zero length or an offset beyond the account returns empty data. Filters still apply to the
+    /// complete account. Agave 4.5.0 applies this option; older nodes may ignore it. The token-specific
+    /// <c>jsonParsed</c> path ignores slices and omits accounts that cannot be parsed. Other programs'
+    /// <c>jsonParsed</c> binary fallbacks can be sliced.
+    /// </summary>
+    public DataSlice? DataSlice { get; init; }
 }
 
 /// <summary>Options for <c>signatureSubscribe</c>.</summary>
@@ -67,7 +84,11 @@ public sealed class LogsSubscriptionFilter
     /// <summary>Includes all non-vote transactions.</summary>
     public static LogsSubscriptionFilter All { get; } = new(LogsSubscriptionFilterKind.All, null);
 
-    /// <summary>Includes all transactions, including simple vote transactions.</summary>
+    /// <summary>
+    /// Includes all transactions, including simple vote transactions on older nodes. Agave 4.5.0
+    /// treats <c>allWithVotes</c> as an alias of <c>all</c>; its development successor removes the alias.
+    /// Prefer <see cref="All"/> when compatibility with those newer nodes is required.
+    /// </summary>
     public static LogsSubscriptionFilter AllWithVotes { get; } = new(LogsSubscriptionFilterKind.AllWithVotes, null);
 
     internal LogsSubscriptionFilterKind Kind { get; }

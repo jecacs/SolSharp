@@ -19,13 +19,18 @@ public sealed class MessageV1 : ITransactionMessage
     /// </summary>
     public const int MaxTransactionSize = 4096;
 
-    /// <summary>The maximum number of inline account addresses in a V1 message.</summary>
-    public const int MaxAccounts = 64;
+    /// <summary>The maximum wire-encodable inline account count (255), independent of cluster admission.</summary>
+    /// <remarks>
+    /// Account counts use a single unsigned byte in Solana Message 6.0.0. Submission limits are selected
+    /// separately by <see cref="TransactionAdmissionOptionsV1"/>. Constants are inlined into consumers;
+    /// recompile consumers that previously used the value 64.
+    /// </remarks>
+    public const int MaxAccounts = byte.MaxValue;
 
-    /// <summary>The maximum number of instructions in a V1 message.</summary>
+    /// <summary>SolSharp's strict supported V1 instruction limit, retained independently of the u8 wire count.</summary>
     public const int MaxInstructions = 64;
 
-    /// <summary>The maximum number of required signatures in a V1 transaction.</summary>
+    /// <summary>SolSharp's strict supported V1 signature limit, matching the runtime ceiling.</summary>
     public const int MaxSignatures = 12;
 
     /// <summary>The default V1 transaction heap size when no explicit value is present (32 KiB).</summary>
@@ -156,7 +161,10 @@ public sealed class MessageV1 : ITransactionMessage
 
         void Merge(PublicKey key, bool signer, bool writable)
         {
-            flags.TryGetValue(key, out var current);
+            var exists = flags.TryGetValue(key, out var current);
+            if (!exists && flags.Count == MaxAccounts)
+                throw new ArgumentException(
+                    $"A V1 message can reference at most {MaxAccounts} accounts.", nameof(instructions));
             flags[key] = new(current.IsSigner || signer, current.IsWritable || writable);
         }
 
@@ -183,11 +191,6 @@ public sealed class MessageV1 : ITransactionMessage
 
             Merge(instruction.ProgramId, signer: false, writable: false);
         }
-
-        if (flags.Count > MaxAccounts)
-            throw new ArgumentException(
-                $"A V1 message can reference at most {MaxAccounts} accounts, got {flags.Count}.",
-                nameof(instructions));
 
         var rest = new List<PublicKey>(flags.Count);
         foreach (var key in flags.Keys)
@@ -288,8 +291,13 @@ public sealed class MessageV1 : ITransactionMessage
     public static MessageV1 Deserialize(ReadOnlySpan<byte> data)
         => DeserializeCore(data, requireExactLength: true, out _);
 
-    /// <summary>Validates all SIMD-0385 header, configuration, account, and instruction constraints.</summary>
-    /// <exception cref="FormatException">The message violates a V1 sanitize constraint.</exception>
+    /// <summary>Validates the supported V1 header, configuration, account, and instruction constraints.</summary>
+    /// <exception cref="FormatException">The message violates a supported V1 sanitize constraint.</exception>
+    /// <remarks>
+    /// This retains SolSharp's strict limits of 12 signatures and 64 instructions, valid heap settings,
+    /// and unique account keys. It accepts up to 255 inline addresses and does not check transaction
+    /// size or cluster account-lock limits; use <see cref="ValidateForSubmission"/> for those checks.
+    /// </remarks>
     public void Validate()
     {
         if (RequiredSignatures > MaxSignatures)
@@ -331,6 +339,28 @@ public sealed class MessageV1 : ITransactionMessage
         }
     }
 
+    /// <summary>Checks this message against explicitly supplied cluster admission settings.</summary>
+    /// <param name="options">The target cluster's known account-limit feature activations.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
+    /// <exception cref="FormatException">A strict V1 constraint, account-lock limit, or transaction size limit is exceeded.</exception>
+    /// <remarks>
+    /// Includes every required 64-byte signature slot in the 4096-byte transaction limit, even for an
+    /// unsigned message. This local preflight does not discover feature activation, verify signatures,
+    /// check blockhash lifetime, simulate execution, or guarantee that a node will accept the transaction.
+    /// </remarks>
+    public void ValidateForSubmission(TransactionAdmissionOptionsV1 options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        Validate();
+        if (AccountKeys.Count > options.AccountLockLimit)
+            throw new FormatException(
+                $"The target V1 account-lock limit is {options.AccountLockLimit}, but the message references {AccountKeys.Count} accounts.");
+        var transactionLength = GetSerializedLength() + (RequiredSignatures * Transaction.SignatureLength);
+        if (transactionLength > MaxTransactionSize)
+            throw new FormatException(
+                $"A V1 transaction may contain at most {MaxTransactionSize} bytes including signatures, got {transactionLength}.");
+    }
+
     /// <inheritdoc/>
     public byte[] Serialize()
     {
@@ -342,6 +372,11 @@ public sealed class MessageV1 : ITransactionMessage
     /// <inheritdoc/>
     public int GetSerializedLength()
     {
+        if (AccountKeys.Count > MaxAccounts)
+            throw new FormatException($"A V1 message may contain at most {MaxAccounts} account addresses.");
+        if (Instructions.Count > MaxInstructions)
+            throw new FormatException($"A V1 message may contain at most {MaxInstructions} instructions.");
+
         var length = 1
             + FixedBodyLength
             + (AccountKeys.Count * PublicKey.Length)
@@ -349,7 +384,15 @@ public sealed class MessageV1 : ITransactionMessage
             + (Instructions.Count * 4);
 
         foreach (var instruction in Instructions)
+        {
+            if (instruction is null || instruction.AccountIndexes is null || instruction.Data is null)
+                throw new FormatException("A V1 compiled instruction must contain account-index and data arrays.");
+            if (instruction.AccountIndexes.Length > byte.MaxValue)
+                throw new FormatException($"A V1 instruction may reference at most {byte.MaxValue} account slots.");
+            if (instruction.Data.Length > ushort.MaxValue)
+                throw new FormatException($"A V1 instruction may contain at most {ushort.MaxValue} data bytes.");
             length += instruction.AccountIndexes.Length + instruction.Data.Length;
+        }
 
         return length;
     }
@@ -455,9 +498,6 @@ public sealed class MessageV1 : ITransactionMessage
                 throw new FormatException($"A V1 message may require at most {MaxSignatures} signatures.");
             if (instructionCount > MaxInstructions)
                 throw new FormatException($"A V1 message may contain at most {MaxInstructions} instructions.");
-            if (accountCount > MaxAccounts)
-                throw new FormatException($"A V1 message may contain at most {MaxAccounts} account addresses.");
-
             EnsureRemaining(data, offset, accountCount * PublicKey.Length, "account addresses");
             var accountKeys = new List<PublicKey>(accountCount);
             for (var index = 0; index < accountCount; index++)

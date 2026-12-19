@@ -215,27 +215,38 @@ public sealed partial class Keypair
     }
 
     /// <summary>
-    /// Creates a keypair from a BIP-39 mnemonic the way <c>solana-keygen</c> does: the first
-    /// <see cref="SeedLength"/> bytes of the BIP-39 seed become the Ed25519 seed, with no BIP-32 derivation.
+    /// Creates a keypair from an NFKD-normalized BIP-39 mnemonic: the first <see cref="SeedLength"/>
+    /// bytes of the BIP-39 seed become the Ed25519 seed, with no BIP-32 derivation.
     /// For the Phantom / Solflare derivation-path scheme use <see cref="FromMnemonicAtPath"/>.
     /// </summary>
     /// <param name="mnemonic">The mnemonic phrase (typically 12 or 24 space-separated words).</param>
     /// <param name="passphrase">The optional BIP-39 passphrase (the "25th word"); empty by default.</param>
     /// <returns>The keypair.</returns>
-    /// <exception cref="ArgumentException"><paramref name="mnemonic"/> is <c>null</c>, empty, or whitespace.</exception>
+    /// <remarks>ASCII input works with invariant globalization. Non-ASCII input requires runtime Unicode
+    /// normalization support. Historical raw UTF-8 recovery is available through the corresponding
+    /// <c>WithoutNormalization</c> method with the original input.</remarks>
+    /// <exception cref="ArgumentException"><paramref name="mnemonic"/> is <c>null</c>, empty, or whitespace,
+    /// or either input contains malformed UTF-16.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="passphrase"/> is <c>null</c>.</exception>
+    /// <exception cref="PlatformNotSupportedException">Either input is non-ASCII and runtime Unicode normalization
+    /// is unavailable, including with invariant globalization.</exception>
     public static Keypair FromMnemonic(string mnemonic, string passphrase = "")
-    {
-        var seed = Bip39.ToSeed(mnemonic, passphrase);
-        try
-        {
-            return FromSeed(seed.AsSpan(0, SeedLength));
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(seed);
-        }
-    }
+        => FromMnemonicSeed(Bip39.ToSeed(mnemonic, passphrase));
+
+    /// <summary>
+    /// Recovers a keypair from the original UTF-8 mnemonic and passphrase without Unicode normalization
+    /// or BIP-32 derivation. The first <see cref="SeedLength"/> seed bytes become the Ed25519 seed.
+    /// Use this only for historical raw-byte derivation; use <see cref="FromMnemonic"/> for new keys.
+    /// Non-NFKD inputs can produce different keys. Whitespace is preserved.
+    /// </summary>
+    /// <param name="mnemonic">The original mnemonic phrase, without trimming or other changes.</param>
+    /// <param name="passphrase">The original passphrase; empty by default.</param>
+    /// <returns>The recovered keypair.</returns>
+    /// <exception cref="ArgumentException"><paramref name="mnemonic"/> is <c>null</c>, empty, or whitespace,
+    /// or either input contains malformed UTF-16.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="passphrase"/> is <c>null</c>.</exception>
+    public static Keypair FromMnemonicWithoutNormalization(string mnemonic, string passphrase = "")
+        => FromMnemonicSeed(Bip39.ToSeedWithoutNormalization(mnemonic, passphrase));
 
     /// <summary>
     /// Creates a keypair from a BIP-39 mnemonic with SLIP-0010 derivation, the way Phantom and Solflare
@@ -246,29 +257,34 @@ public sealed partial class Keypair
     /// <param name="derivationPath">The all-hardened derivation path, e.g. <c>m/44'/501'/0'/0'</c>.</param>
     /// <param name="passphrase">The optional BIP-39 passphrase (the "25th word"); empty by default.</param>
     /// <returns>The keypair.</returns>
-    /// <exception cref="ArgumentException"><paramref name="mnemonic"/> is <c>null</c>, empty, or whitespace.</exception>
+    /// <remarks>ASCII input works with invariant globalization. Non-ASCII input requires runtime Unicode
+    /// normalization support. Historical raw UTF-8 recovery is available through the corresponding
+    /// <c>WithoutNormalization</c> method with the original input.</remarks>
+    /// <exception cref="ArgumentException"><paramref name="mnemonic"/> is <c>null</c>, empty, or whitespace,
+    /// or either input contains malformed UTF-16.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="derivationPath"/> or <paramref name="passphrase"/> is <c>null</c>.</exception>
     /// <exception cref="FormatException"><paramref name="derivationPath"/> is not an all-hardened derivation path.</exception>
+    /// <exception cref="PlatformNotSupportedException">Either input is non-ASCII and runtime Unicode normalization
+    /// is unavailable, including with invariant globalization.</exception>
     public static Keypair FromMnemonicAtPath(string mnemonic, string derivationPath, string passphrase = "")
-    {
-        var seed = Bip39.ToSeed(mnemonic, passphrase);
-        try
-        {
-            var derived = Slip10.DeriveEd25519(seed, derivationPath);
-            try
-            {
-                return FromSeed(derived);
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(derived);
-            }
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(seed);
-        }
-    }
+        => FromMnemonicSeedAtPath(Bip39.ToSeed(mnemonic, passphrase), derivationPath);
+
+    /// <summary>
+    /// Recovers a keypair with SLIP-0010 derivation from the original UTF-8 mnemonic and passphrase,
+    /// without Unicode normalization. Use this only for historical raw-byte derivation; use
+    /// <see cref="FromMnemonicAtPath"/> for new keys. Non-NFKD inputs can produce different keys.
+    /// Whitespace is preserved.
+    /// </summary>
+    /// <param name="mnemonic">The original mnemonic phrase, without trimming or other changes.</param>
+    /// <param name="derivationPath">The original all-hardened derivation path, e.g. <c>m/44'/501'/0'/0'</c>.</param>
+    /// <param name="passphrase">The original passphrase; empty by default.</param>
+    /// <returns>The recovered keypair.</returns>
+    /// <exception cref="ArgumentException"><paramref name="mnemonic"/> is <c>null</c>, empty, or whitespace,
+    /// or either input contains malformed UTF-16.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="derivationPath"/> or <paramref name="passphrase"/> is <c>null</c>.</exception>
+    /// <exception cref="FormatException"><paramref name="derivationPath"/> is not an all-hardened derivation path.</exception>
+    public static Keypair FromMnemonicAtPathWithoutNormalization(string mnemonic, string derivationPath, string passphrase = "")
+        => FromMnemonicSeedAtPath(Bip39.ToSeedWithoutNormalization(mnemonic, passphrase), derivationPath);
 
     /// <summary>
     /// Exports the 64-byte secret key as the JSON number array used by <c>solana-keygen id.json</c>.
@@ -294,6 +310,30 @@ public sealed partial class Keypair
             if (bytes is not null)
                 CryptographicOperations.ZeroMemory(bytes);
             Array.Clear(values);
+        }
+    }
+
+    private static Keypair FromMnemonicSeed(byte[] seed)
+    {
+        try
+        {
+            return FromSeed(seed.AsSpan(0, SeedLength));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(seed);
+        }
+    }
+
+    private static Keypair FromMnemonicSeedAtPath(byte[] seed, string derivationPath)
+    {
+        try
+        {
+            return FromMnemonicSeed(Slip10.DeriveEd25519(seed, derivationPath));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(seed);
         }
     }
 

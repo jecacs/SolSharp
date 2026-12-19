@@ -15,8 +15,14 @@ namespace SolSharp.Rpc;
 /// Solana JSON-RPC client over HTTP for chain reads, transaction submission and simulation, confirmation,
 /// and supported node operations. The supplied <see cref="HttpClient"/> must have its BaseAddress set to
 /// the RPC endpoint. Node-level errors are surfaced as <see cref="RpcException"/>.
+/// The client's <see cref="HttpClient.Timeout"/> covers sending and reading each bounded HTTP response body.
+/// Clients registered with <see cref="ServiceCollectionExtensions.AddSolanaRpc(IServiceCollection, Action{SolanaRpcOptions}, Action{Microsoft.Extensions.Http.Resilience.HttpStandardResilienceOptions})"/>
+/// also retain the configured total resilience timeout while reading the body. The earlier finite deadline wins;
+/// <see cref="Timeout.InfiniteTimeSpan"/> disables the corresponding limit. Deadline expiry throws an
+/// <see cref="OperationCanceledException"/> with an inner <see cref="TimeoutException"/>; explicit caller cancellation
+/// retains the caller's token. Existing resilience-pipeline exceptions can also surface before headers arrive.
 /// </summary>
-public class SolanaRpcClient
+public partial class SolanaRpcClient
 {
     internal static readonly HttpRequestOptionsKey<bool> DisableRetriesKey = new("SolSharp.DisableRetries");
 
@@ -25,22 +31,21 @@ public class SolanaRpcClient
     private static readonly PublicKey Token2022ProgramOwner = PublicKey.Parse(SolanaProgramIds.Token2022Program);
     private static readonly PublicKey AddressLookupTableProgramOwner = PublicKey.Parse(SolanaProgramIds.AddressLookupTableProgram);
 
-    private static readonly TimeSpan DefaultConfirmationTimeout = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan ConfirmationPollInterval = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan MaximumTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1d);
-
     private readonly HttpClient _httpClient;
     private readonly int _maximumResponseContentLength;
 
-    /// <summary>Creates a client with the default 128 MiB HTTP response-body limit.</summary>
-    /// <param name="httpClient">The HTTP client whose base address points at a Solana JSON-RPC endpoint.</param>
+    /// <summary>Creates a client with the default 128 MiB HTTP response-body limit and the supplied HTTP timeout.</summary>
+    /// <param name="httpClient">The HTTP client whose base address points at a Solana JSON-RPC endpoint.
+    /// Its timeout covers both sending and reading the response body; an infinite timeout disables this client-level deadline.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="httpClient"/> is <c>null</c>.</exception>
     public SolanaRpcClient(HttpClient httpClient)
         : this(httpClient, SolanaRpcOptions.DefaultMaximumResponseContentLength)
     {
     }
 
     /// <summary>Creates a client with an explicit HTTP response-body limit.</summary>
-    /// <param name="httpClient">The HTTP client whose base address points at a Solana JSON-RPC endpoint.</param>
+    /// <param name="httpClient">The HTTP client whose base address points at a Solana JSON-RPC endpoint.
+    /// Its timeout covers both sending and reading the response body; an infinite timeout disables this client-level deadline.</param>
     /// <param name="maximumResponseContentLength">Maximum decoded response body size, in bytes.</param>
     /// <exception cref="ArgumentNullException"><paramref name="httpClient"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maximumResponseContentLength"/> is not positive.</exception>
@@ -56,8 +61,11 @@ public class SolanaRpcClient
     }
 
     /// <summary>Creates a client from dependency-injection options.</summary>
-    /// <param name="httpClient">The HTTP client whose base address points at a Solana JSON-RPC endpoint.</param>
+    /// <param name="httpClient">The HTTP client whose base address points at a Solana JSON-RPC endpoint.
+    /// Its timeout covers both sending and reading the response body; an infinite timeout disables this client-level deadline.</param>
     /// <param name="options">The configured RPC options.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="httpClient"/> or <paramref name="options"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The configured response-content limit is not positive.</exception>
     [ActivatorUtilitiesConstructor]
     public SolanaRpcClient(HttpClient httpClient, IOptions<SolanaRpcOptions> options)
         : this(httpClient, (options ?? throw new ArgumentNullException(nameof(options))).Value.MaximumResponseContentLength)
@@ -73,7 +81,7 @@ public class SolanaRpcClient
     /// <returns>The blockhash and the last block height at which it stays valid.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<LatestBlockhash> GetLatestBlockhashAsync(
         Commitment commitment = Commitment.Confirmed,
         CancellationToken cancellationToken = default)
@@ -92,7 +100,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<LatestBlockhash> GetLatestBlockhashWithOptionsAsync(
         RpcContextOptions options,
         CancellationToken cancellationToken = default)
@@ -114,7 +122,7 @@ public class SolanaRpcClient
     /// <returns>The balance in lamports.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ulong> GetBalanceAsync(
         PublicKey account,
         Commitment commitment = Commitment.Confirmed,
@@ -135,7 +143,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ulong> GetBalanceWithOptionsAsync(
         PublicKey account,
         RpcContextOptions options,
@@ -157,7 +165,7 @@ public class SolanaRpcClient
     /// <returns>The current slot.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetSlotAsync(
         Commitment commitment = Commitment.Confirmed,
         CancellationToken cancellationToken = default)
@@ -170,7 +178,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetSlotWithOptionsAsync(
         RpcContextOptions options,
         CancellationToken cancellationToken = default)
@@ -187,7 +195,7 @@ public class SolanaRpcClient
     /// <returns><c>true</c> if the node is healthy.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error (an unhealthy node responds with an error).</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<bool> GetHealthAsync(CancellationToken cancellationToken = default)
     {
         var status = await SendAsync<string>(RpcRequests.GetHealth(), cancellationToken);
@@ -202,7 +210,7 @@ public class SolanaRpcClient
     /// <returns>The node's version information.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<RpcVersion> GetVersionAsync(CancellationToken cancellationToken = default)
         => await SendAsync<RpcVersion>(RpcRequests.GetVersion(), cancellationToken);
 
@@ -215,7 +223,7 @@ public class SolanaRpcClient
     /// <returns>The current block height.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetBlockHeightAsync(
         Commitment commitment = Commitment.Confirmed,
         CancellationToken cancellationToken = default)
@@ -228,7 +236,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetBlockHeightWithOptionsAsync(
         RpcContextOptions options,
         CancellationToken cancellationToken = default)
@@ -247,7 +255,7 @@ public class SolanaRpcClient
     /// <returns>The total transaction count.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetTransactionCountAsync(
         Commitment commitment = Commitment.Confirmed,
         CancellationToken cancellationToken = default)
@@ -260,7 +268,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetTransactionCountWithOptionsAsync(
         RpcContextOptions options,
         CancellationToken cancellationToken = default)
@@ -280,7 +288,7 @@ public class SolanaRpcClient
     /// <returns>The token amount held by the account.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<TokenAmount> GetTokenAccountBalanceAsync(
         PublicKey account,
         Commitment commitment = Commitment.Confirmed,
@@ -302,7 +310,7 @@ public class SolanaRpcClient
     /// <returns>The total token supply.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<TokenAmount> GetTokenSupplyAsync(
         PublicKey mint,
         Commitment commitment = Commitment.Confirmed,
@@ -324,7 +332,7 @@ public class SolanaRpcClient
     /// <returns>The minimum balance in lamports.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetMinimumBalanceForRentExemptionAsync(
         long dataLength,
         Commitment commitment = Commitment.Confirmed,
@@ -342,7 +350,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="transaction"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node rejected the transaction.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<string> SendTransactionAsync(
         byte[] transaction,
         SendTransactionOptions? options = null,
@@ -365,16 +373,16 @@ public class SolanaRpcClient
     /// <param name="transaction">The transaction's serialized wire bytes; base64-encoded for the request.</param>
     /// <param name="options">
     /// Simulation options including signature verification, blockhash replacement, commitment, requested
-    /// post-simulation accounts and their encoding, and parsed inner instructions; client defaults are used when <c>null</c>.
+    /// post-simulation accounts and their encoding, and inner instructions with optional encoding; client defaults are used when <c>null</c>.
     /// </param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The simulation result.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="transaction"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><see cref="SimulateTransactionOptions.SigVerify"/> and <see cref="SimulateTransactionOptions.ReplaceRecentBlockhash"/> are both enabled.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Post-simulation accounts were requested and <see cref="SimulateTransactionOptions.AccountsEncoding"/> is unsupported by Agave's simulation account path.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Post-simulation accounts were requested and <see cref="SimulateTransactionOptions.AccountsEncoding"/> is unsupported by Agave's simulation account path, or <see cref="SimulateTransactionOptions.InnerInstructionsEncoding"/> is neither Json nor JsonParsed.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<SimulateTransactionResult> SimulateTransactionAsync(
         byte[] transaction,
         SimulateTransactionOptions? options = null,
@@ -394,6 +402,12 @@ public class SolanaRpcClient
                 "Simulation accounts support only base64, jsonParsed, and base64+zstd encoding.");
         }
 
+        if (options.InnerInstructionsEncoding is not (null or RpcTransactionEncoding.Json or RpcTransactionEncoding.JsonParsed))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options), options.InnerInstructionsEncoding, "Simulation inner instructions support only json and jsonParsed encoding.");
+        }
+
         var encoded = Convert.ToBase64String(transaction);
         var result = await SendAsync<RpcContextValue<SimulateTransactionResult>>(
             RpcRequests.SimulateTransaction(
@@ -404,10 +418,13 @@ public class SolanaRpcClient
                 options.MinContextSlot,
                 options.Accounts,
                 options.AccountsEncoding,
-                options.InnerInstructions),
+                options.InnerInstructions,
+                options.InnerInstructionsEncoding),
             cancellationToken);
 
-        return RequireContextValue(result);
+        var simulation = RequireContextValue(result);
+        simulation.ResolveInnerInstructionsEncoding(options.InnerInstructionsEncoding);
+        return simulation;
     }
 
     /// <summary>
@@ -422,7 +439,7 @@ public class SolanaRpcClient
     /// <returns>The account, or <c>null</c> if nothing exists at <paramref name="account"/>.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<AccountInfo?> GetAccountInfoAsync(
         PublicKey account,
         Commitment commitment = Commitment.Confirmed,
@@ -446,7 +463,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<RpcAccountInfo?> GetAccountInfoWithOptionsAsync(
         PublicKey account,
         RpcAccountInfoOptions options,
@@ -466,7 +483,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<RpcContextValue<RpcAccountInfo?>> GetAccountInfoWithOptionsAndContextAsync(
         PublicKey account,
         RpcAccountInfoOptions options,
@@ -491,7 +508,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<RpcContextValue<AccountInfo?>> GetAccountInfoWithContextAsync(
         PublicKey account,
         GetAccountInfoOptions options,
@@ -519,7 +536,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="accounts"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<AccountInfo?>> GetMultipleAccountsAsync(
         IReadOnlyList<PublicKey> accounts,
         Commitment commitment = Commitment.Confirmed,
@@ -544,7 +561,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="accounts"/> or <paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<RpcAccountInfo?>> GetMultipleAccountsWithOptionsAsync(
         IReadOnlyList<PublicKey> accounts,
         RpcAccountInfoOptions options,
@@ -564,7 +581,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="accounts"/> or <paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<RpcContextValue<RpcAccountInfo?[]>> GetMultipleAccountsWithOptionsAndContextAsync(
         IReadOnlyList<PublicKey> accounts,
         RpcAccountInfoOptions options,
@@ -592,7 +609,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="accounts"/> or <paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<RpcContextValue<AccountInfo?[]>> GetMultipleAccountsWithContextAsync(
         IReadOnlyList<PublicKey> accounts,
         GetAccountInfoOptions options,
@@ -621,7 +638,7 @@ public class SolanaRpcClient
     /// <returns>The matching signatures, newest first; empty when none.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<SignatureInfo>> GetSignaturesForAddressAsync(
         PublicKey address,
         GetSignaturesForAddressOptions? options = null,
@@ -641,13 +658,14 @@ public class SolanaRpcClient
     /// call on busy programs; prefer adding filters. See
     /// <see href="https://solana.com/docs/rpc/http/getprogramaccounts">getProgramAccounts</see>.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="programId">The owning program to enumerate accounts for.</param>
     /// <param name="options">Filters and commitment; node defaults are used when null.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The owned accounts that match every filter; empty when none.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<ProgramAccount>> GetProgramAccountsAsync(
         PublicKey programId,
         GetProgramAccountsOptions? options = null,
@@ -676,6 +694,7 @@ public class SolanaRpcClient
     /// Returns program-owned accounts with the exact upstream encoding, filters, slicing, context-shape, and
     /// sorting configuration. Each account preserves its legacy, encoded-tuple, or parsed data branch.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="programId">The owning program to enumerate accounts for.</param>
     /// <param name="options">The exact upstream program-account configuration.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
@@ -683,7 +702,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<RpcProgramAccount>> GetProgramAccountsWithOptionsAsync(
         PublicKey programId,
         RpcProgramAccountsOptions options,
@@ -714,6 +733,7 @@ public class SolanaRpcClient
     /// <summary>
     /// Returns exact-encoding program accounts in the upstream <c>{ context, value }</c> response shape.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="programId">The owning program to enumerate accounts for.</param>
     /// <param name="options">The exact upstream program-account configuration; context wrapping is forced.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
@@ -721,7 +741,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<RpcContextValue<RpcProgramAccount[]>> GetProgramAccountsWithOptionsAndContextAsync(
         PublicKey programId,
         RpcProgramAccountsOptions options,
@@ -746,13 +766,14 @@ public class SolanaRpcClient
     /// <summary>
     /// Returns every account owned by a program in the upstream <c>{ context, value }</c> shape.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="programId">The owning program to enumerate accounts for.</param>
     /// <param name="options">Filters, account configuration, and sorting options; node defaults are used when <c>null</c>.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The matching accounts together with the slot context used by the node.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<RpcContextValue<ProgramAccount[]>> GetProgramAccountsWithContextAsync(
         PublicKey programId,
         GetProgramAccountsOptions? options = null,
@@ -785,7 +806,7 @@ public class SolanaRpcClient
     /// <returns>The decoded table, or <c>null</c> if it does not exist or is not a lookup table.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<AddressLookupTable?> GetAddressLookupTableAsync(
         PublicKey tableAddress,
         Commitment commitment = Commitment.Confirmed,
@@ -813,7 +834,7 @@ public class SolanaRpcClient
     /// <returns>The current epoch information.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<EpochInfo> GetEpochInfoAsync(
         Commitment commitment = Commitment.Confirmed,
         CancellationToken cancellationToken = default)
@@ -826,7 +847,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<EpochInfo> GetEpochInfoWithOptionsAsync(
         RpcContextOptions options,
         CancellationToken cancellationToken = default)
@@ -846,7 +867,7 @@ public class SolanaRpcClient
     /// <returns><c>true</c> if the blockhash is still valid.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<bool> IsBlockhashValidAsync(
         string blockhash,
         Commitment commitment = Commitment.Confirmed,
@@ -864,7 +885,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<bool> IsBlockhashValidWithOptionsAsync(
         string blockhash,
         RpcContextOptions options,
@@ -878,17 +899,18 @@ public class SolanaRpcClient
     }
 
     /// <summary>
-    /// Returns the fee the cluster would charge to process a message, or <c>null</c> if its blockhash has expired.
+    /// Returns the fee the cluster would charge to process a message. Nodes may return a fee even for an expired blockhash.
+    /// Check blockhash validity separately before submission.
     /// See <see href="https://solana.com/docs/rpc/http/getfeeformessage">getFeeForMessage</see>.
     /// </summary>
     /// <param name="message">The message's serialized wire bytes; base64-encoded for the request.</param>
     /// <param name="commitment">The commitment level to query at.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
-    /// <returns>The fee in lamports, or <c>null</c> if the message's blockhash is no longer found.</returns>
+    /// <returns>The fee in lamports, or <c>null</c> when the node cannot determine it. A non-null fee does not establish blockhash validity.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="message"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ulong?> GetFeeForMessageAsync(
         byte[] message,
         Commitment commitment = Commitment.Confirmed,
@@ -905,11 +927,11 @@ public class SolanaRpcClient
     /// <param name="message">The message's serialized wire bytes.</param>
     /// <param name="options">The context options sent to the node.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
-    /// <returns>The fee in lamports, or <c>null</c> if the recent blockhash expired.</returns>
+    /// <returns>The fee in lamports, or <c>null</c> when the node cannot determine it. A non-null fee does not establish blockhash validity.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="message"/> or <paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ulong?> GetFeeForMessageWithOptionsAsync(
         byte[] message,
         RpcContextOptions options,
@@ -936,7 +958,7 @@ public class SolanaRpcClient
     /// <returns>The airdrop transaction signature (base58).</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error (for example, on mainnet where airdrops are unavailable).</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<string> RequestAirdropAsync(
         PublicKey account,
         ulong lamports,
@@ -953,7 +975,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<string> RequestAirdropWithOptionsAsync(
         PublicKey account,
         ulong lamports,
@@ -970,6 +992,7 @@ public class SolanaRpcClient
     /// Account data is requested as base64 and exposed decoded on <see cref="AccountInfo.Data"/>.
     /// See <see href="https://solana.com/docs/rpc/http/gettokenaccountsbyowner">getTokenAccountsByOwner</see>.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="owner">The account that owns the token accounts.</param>
     /// <param name="mint">The token mint to filter by.</param>
     /// <param name="commitment">The commitment level to query at.</param>
@@ -977,7 +1000,7 @@ public class SolanaRpcClient
     /// <returns>The matching token accounts (usually zero or one); empty when none.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<ProgramAccount>> GetTokenAccountsByOwnerAsync(
         PublicKey owner,
         PublicKey mint,
@@ -997,6 +1020,7 @@ public class SolanaRpcClient
     /// <summary>
     /// Returns token accounts owned by an address, filtered by either mint or SPL Token program.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="owner">The account that owns the token accounts.</param>
     /// <param name="filter">The mutually exclusive mint or token-program filter.</param>
     /// <param name="options">Base64 slicing, commitment, and minimum-context-slot options; node defaults when <c>null</c>.</param>
@@ -1005,7 +1029,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="filter"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<ProgramAccount>> GetTokenAccountsByOwnerWithFilterAsync(
         PublicKey owner,
         TokenAccountsFilter filter,
@@ -1019,6 +1043,7 @@ public class SolanaRpcClient
     /// <summary>
     /// Returns filtered token accounts with the exact upstream account encoding and read configuration.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="owner">The account that owns the token accounts.</param>
     /// <param name="filter">The mutually exclusive mint or token-program filter.</param>
     /// <param name="options">The exact upstream account configuration.</param>
@@ -1027,7 +1052,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="filter"/> or <paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<RpcProgramAccount>> GetTokenAccountsByOwnerWithOptionsAsync(
         PublicKey owner,
         TokenAccountsFilter filter,
@@ -1043,6 +1068,7 @@ public class SolanaRpcClient
     /// <summary>
     /// Returns exact-encoding filtered token accounts together with the slot context used by the node.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="owner">The account that owns the token accounts.</param>
     /// <param name="filter">The mutually exclusive mint or token-program filter.</param>
     /// <param name="options">The exact upstream account configuration.</param>
@@ -1051,7 +1077,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="filter"/> or <paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<RpcContextValue<RpcProgramAccount[]>> GetTokenAccountsByOwnerWithOptionsAndContextAsync(
         PublicKey owner,
         TokenAccountsFilter filter,
@@ -1074,6 +1100,7 @@ public class SolanaRpcClient
     }
 
     /// <summary>Returns filtered token accounts owned by an address together with their slot context.</summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="owner">The account that owns the token accounts.</param>
     /// <param name="filter">The mutually exclusive mint or token-program filter.</param>
     /// <param name="options">Base64 slicing, commitment, and minimum-context-slot options; node defaults when <c>null</c>.</param>
@@ -1082,7 +1109,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="filter"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<RpcContextValue<ProgramAccount[]>> GetTokenAccountsByOwnerWithContextAsync(
         PublicKey owner,
         TokenAccountsFilter filter,
@@ -1112,7 +1139,7 @@ public class SolanaRpcClient
     /// <returns>The recent prioritization fees, one entry per sampled slot.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<PrioritizationFee>> GetRecentPrioritizationFeesAsync(
         IReadOnlyList<PublicKey>? accounts = null,
         CancellationToken cancellationToken = default)
@@ -1132,7 +1159,7 @@ public class SolanaRpcClient
     /// <returns>The transaction and its execution metadata, or <c>null</c> if it was not found.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<TransactionResponse?> GetTransactionAsync(
         string signature,
         Commitment commitment = Commitment.Confirmed,
@@ -1154,7 +1181,7 @@ public class SolanaRpcClient
     /// <returns>The transaction and its execution metadata, or <c>null</c> if it was not found.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<TransactionResponse?> GetTransactionWithMaxVersionAsync(
         string signature,
         byte maxSupportedTransactionVersion,
@@ -1175,7 +1202,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<JsonElement?> GetTransactionWithOptionsAsync(
         string signature,
         GetTransactionOptions options,
@@ -1193,157 +1220,6 @@ public class SolanaRpcClient
     }
 
     /// <summary>
-    /// Returns the processing status of each signature, in order; an entry is <c>null</c> if the cluster has
-    /// no record of that signature. The node uses its processed bank. See
-    /// <see href="https://solana.com/docs/rpc/http/getsignaturestatuses">getSignatureStatuses</see>.
-    /// </summary>
-    /// <param name="signatures">The transaction signatures (base58) to look up.</param>
-    /// <param name="searchTransactionHistory">When <c>true</c>, also searches the node's long-term transaction history.</param>
-    /// <param name="cancellationToken">A token to cancel the request.</param>
-    /// <returns>One status per requested signature, in order; an entry is <c>null</c> when the signature is unknown.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="signatures"/> is <c>null</c>.</exception>
-    /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
-    /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
-    public async Task<IReadOnlyList<SignatureStatus?>> GetSignatureStatusesAsync(
-        IReadOnlyList<string> signatures,
-        bool searchTransactionHistory = false,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(signatures);
-
-        var result = await SendAsync<RpcContextValue<SignatureStatus?[]>>(
-            RpcRequests.GetSignatureStatuses(signatures, searchTransactionHistory), cancellationToken);
-
-        return RequireContextValue(result);
-    }
-
-    /// <summary>
-    /// Returns each signature's processing status using explicit history-search, commitment, and
-    /// minimum-context-slot options. Commitment and minimum context slot require node support.
-    /// An omitted commitment preserves the node's historical processed-bank behavior.
-    /// </summary>
-    /// <param name="signatures">The transaction signatures (base58) to look up.</param>
-    /// <param name="options">The signature-status configuration sent to the node.</param>
-    /// <param name="cancellationToken">A token to cancel the request.</param>
-    /// <returns>One status per requested signature, in order; an entry is <c>null</c> when the signature is unknown.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="signatures"/> or <paramref name="options"/> is <c>null</c>.</exception>
-    /// <exception cref="RpcException">The node returned a JSON-RPC error, including when the minimum context slot has not been reached.</exception>
-    /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
-    public async Task<IReadOnlyList<SignatureStatus?>> GetSignatureStatusesWithOptionsAsync(
-        IReadOnlyList<string> signatures,
-        GetSignatureStatusesOptions options,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(signatures);
-        ArgumentNullException.ThrowIfNull(options);
-
-        var result = await SendAsync<RpcContextValue<SignatureStatus?[]>>(
-            RpcRequests.GetSignatureStatuses(
-                signatures, options.SearchTransactionHistory, options.Commitment, options.MinContextSlot),
-            cancellationToken);
-
-        return RequireContextValue(result);
-    }
-
-    /// <summary>
-    /// Polls <c>getSignatureStatuses</c> until the transaction reaches <paramref name="commitment"/> (or higher),
-    /// or the timeout elapses. A confirmed-but-failed transaction is returned, not thrown - inspect
-    /// <see cref="SignatureStatus.IsError"/>.
-    /// </summary>
-    /// <param name="signature">The transaction signature (base58) to confirm.</param>
-    /// <param name="commitment">The commitment level to wait for.</param>
-    /// <param name="timeout">How long to wait before giving up; defaults to 60 seconds.</param>
-    /// <param name="cancellationToken">A token to cancel the wait.</param>
-    /// <returns>The signature's status once it reaches <paramref name="commitment"/>.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="signature"/> is <c>null</c>.</exception>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is negative and not infinite.</exception>
-    /// <exception cref="TimeoutException">The transaction did not reach <paramref name="commitment"/> in time.</exception>
-    /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
-    public async Task<SignatureStatus> ConfirmTransactionAsync(
-        string signature,
-        Commitment commitment = Commitment.Confirmed,
-        TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(signature);
-
-        var confirmationTimeout = timeout ?? DefaultConfirmationTimeout;
-        if (confirmationTimeout < TimeSpan.Zero && confirmationTimeout != Timeout.InfiniteTimeSpan)
-            throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The confirmation timeout must be non-negative or infinite.");
-
-        using var timeoutCts = new CancellationTokenSource();
-        var timeoutTask = confirmationTimeout == Timeout.InfiniteTimeSpan
-            ? Task.CompletedTask
-            : CancelAfterAsync(timeoutCts, confirmationTimeout);
-
-        try
-        {
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-            var target = CommitmentRank(commitment);
-
-            try
-            {
-                while (true)
-                {
-                    var statuses = await GetSignatureStatusesAsync(
-                        [signature], searchTransactionHistory: false, linkedCts.Token);
-                    var status = statuses.Count > 0 ? statuses[0] : null;
-                    if (status is not null && StatusRank(status) >= target)
-                        return status;
-
-                    await Task.Delay(ConfirmationPollInterval, linkedCts.Token);
-                }
-            }
-            catch (OperationCanceledException exception)
-                when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-            {
-                throw new TimeoutException(
-                    $"Transaction {signature} was not confirmed at {commitment} within the timeout.", exception);
-            }
-        }
-        finally
-        {
-            await timeoutCts.CancelAsync();
-            await timeoutTask;
-        }
-    }
-
-    /// <summary>
-    /// Submits a signed transaction and waits until it reaches <paramref name="commitment"/>. Returns the
-    /// signature on success; throws <see cref="TransactionFailedException"/> if the transaction lands but fails
-    /// on-chain, so a returned signature always means success.
-    /// </summary>
-    /// <param name="transaction">The signed transaction's serialized wire bytes.</param>
-    /// <param name="options">Send options; client defaults are used when <c>null</c>.</param>
-    /// <param name="commitment">The commitment level to wait for.</param>
-    /// <param name="timeout">How long to wait for confirmation before giving up; defaults to 60 seconds.</param>
-    /// <param name="cancellationToken">A token to cancel the send or wait.</param>
-    /// <returns>The confirmed transaction's signature (base58).</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="transaction"/> is <c>null</c>.</exception>
-    /// <exception cref="TransactionFailedException">The transaction was confirmed but failed on-chain.</exception>
-    /// <exception cref="TimeoutException">The transaction was not confirmed in time.</exception>
-    /// <exception cref="RpcException">The node rejected the transaction or returned a JSON-RPC error.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
-    public async Task<string> SendAndConfirmTransactionAsync(
-        byte[] transaction,
-        SendTransactionOptions? options = null,
-        Commitment commitment = Commitment.Confirmed,
-        TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default)
-    {
-        var signature = await SendTransactionAsync(transaction, options, cancellationToken);
-        var status = await ConfirmTransactionAsync(signature, commitment, timeout, cancellationToken);
-
-        if (status.IsError)
-            throw new TransactionFailedException(signature, status.Err);
-
-        return signature;
-    }
-
-    /// <summary>
     /// Fetches and decodes a classic Token or Token-2022 mint account, or returns <c>null</c> if nothing
     /// exists at <paramref name="mint"/> or its owner and data layout do not identify a mint.
     /// </summary>
@@ -1353,7 +1229,7 @@ public class SolanaRpcClient
     /// <returns>The decoded mint, or <c>null</c> if it does not exist or is not a mint account.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<Mint?> GetMintAsync(
         PublicKey mint,
         Commitment commitment = Commitment.Confirmed,
@@ -1380,7 +1256,7 @@ public class SolanaRpcClient
     /// <returns>The decoded nonce account, or <c>null</c> if it does not exist or is not an initialized nonce.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<NonceAccount?> GetNonceAccountAsync(
         PublicKey nonceAccount,
         Commitment commitment = Commitment.Confirmed,
@@ -1402,7 +1278,7 @@ public class SolanaRpcClient
     /// <returns>The decoded token account, or <c>null</c> if it does not exist or is not a token account.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<TokenAccount?> GetTokenAccountAsync(
         PublicKey tokenAccount,
         Commitment commitment = Commitment.Confirmed,
@@ -1428,7 +1304,7 @@ public class SolanaRpcClient
     /// <returns>The leader identity for each slot, in order.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<PublicKey>> GetSlotLeadersAsync(
         ulong startSlot,
         ulong limit,
@@ -1444,7 +1320,7 @@ public class SolanaRpcClient
     /// <returns>The Alpenglow genesis certificate, or <c>null</c> when Alpenglow is not active.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<AgGenesisCertificate?> GetAgGenesisCertificateAsync(
         CancellationToken cancellationToken = default)
         => SendNullableAsync<AgGenesisCertificate?>(RpcRequests.GetAgGenesisCert(), cancellationToken);
@@ -1453,12 +1329,13 @@ public class SolanaRpcClient
     /// Returns the cluster's total, circulating, and non-circulating token supply.
     /// See <see href="https://solana.com/docs/rpc/http/getsupply">getSupply</see>.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="commitment">The commitment level to query at.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The supply totals, in lamports.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<Supply> GetSupplyAsync(
         Commitment commitment = Commitment.Confirmed,
         CancellationToken cancellationToken = default)
@@ -1469,13 +1346,14 @@ public class SolanaRpcClient
     }
 
     /// <summary>Returns cluster supply with explicit control over the non-circulating account list.</summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="options">Commitment and account-list exclusion options.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The supply totals and, unless excluded, non-circulating account addresses.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<Supply> GetSupplyWithOptionsAsync(
         GetSupplyOptions options,
         CancellationToken cancellationToken = default)
@@ -1491,13 +1369,14 @@ public class SolanaRpcClient
     /// Returns the 20 largest accounts holding a given token mint, by balance.
     /// See <see href="https://solana.com/docs/rpc/http/gettokenlargestaccounts">getTokenLargestAccounts</see>.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="mint">The token mint to query.</param>
     /// <param name="commitment">The commitment level to query at.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The largest token accounts, largest first.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<TokenLargestAccount>> GetTokenLargestAccountsAsync(
         PublicKey mint,
         Commitment commitment = Commitment.Confirmed,
@@ -1520,7 +1399,7 @@ public class SolanaRpcClient
     /// <returns>The block, or <c>null</c> if the slot was skipped and produced no block.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<Block?> GetBlockAsync(
         ulong slot,
         Commitment commitment = Commitment.Confirmed,
@@ -1539,7 +1418,7 @@ public class SolanaRpcClient
     /// <returns>The block, or <c>null</c> if the slot was skipped and produced no block.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<Block?> GetBlockWithMaxVersionAsync(
         ulong slot,
         byte maxSupportedTransactionVersion,
@@ -1560,7 +1439,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<JsonElement?> GetBlockWithOptionsAsync(
         ulong slot,
         GetBlockOptions options,
@@ -1590,7 +1469,7 @@ public class SolanaRpcClient
     /// <returns>The parsed transaction, or <c>null</c> if no transaction with that signature was found.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ParsedTransaction?> GetParsedTransactionAsync(
         string signature,
         Commitment? commitment = null,
@@ -1612,7 +1491,7 @@ public class SolanaRpcClient
     /// <returns>The parsed transaction, or <c>null</c> if no transaction with that signature was found.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ParsedTransaction?> GetParsedTransactionWithMaxVersionAsync(
         string signature,
         byte maxSupportedTransactionVersion,
@@ -1641,7 +1520,7 @@ public class SolanaRpcClient
     /// <returns>The block with parsed transactions, or <c>null</c> if the slot was skipped and produced no block.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ParsedBlock?> GetParsedBlockAsync(
         ulong slot,
         Commitment? commitment = null,
@@ -1659,7 +1538,7 @@ public class SolanaRpcClient
     /// <returns>The block with parsed transactions, or <c>null</c> if the slot was skipped and produced no block.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ParsedBlock?> GetParsedBlockWithMaxVersionAsync(
         ulong slot,
         byte maxSupportedTransactionVersion,
@@ -1676,7 +1555,7 @@ public class SolanaRpcClient
     /// <returns>The current and delinquent vote accounts.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<VoteAccounts> GetVoteAccountsAsync(
         Commitment commitment = Commitment.Confirmed,
         CancellationToken cancellationToken = default)
@@ -1689,7 +1568,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<VoteAccounts> GetVoteAccountsWithOptionsAsync(
         GetVoteAccountsOptions options,
         CancellationToken cancellationToken = default)
@@ -1716,7 +1595,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="addresses"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<IReadOnlyList<InflationReward?>> GetInflationRewardAsync(
         IReadOnlyList<PublicKey> addresses,
         ulong? epoch = null,
@@ -1736,7 +1615,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="addresses"/> or <paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<IReadOnlyList<InflationReward?>> GetInflationRewardWithOptionsAsync(
         IReadOnlyList<PublicKey> addresses,
         GetInflationRewardOptions options,
@@ -1764,7 +1643,7 @@ public class SolanaRpcClient
     /// <returns>A map of validator identity (base58) to its leader slot indices, or <c>null</c> if unavailable.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<IReadOnlyDictionary<string, IReadOnlyList<ulong>>?> GetLeaderScheduleAsync(
         ulong? slot = null,
         Commitment commitment = Commitment.Confirmed,
@@ -1772,22 +1651,42 @@ public class SolanaRpcClient
         => SendNullableAsync<IReadOnlyDictionary<string, IReadOnlyList<ulong>>?>(
             RpcRequests.GetLeaderSchedule(slot, commitment), cancellationToken);
 
-    /// <summary>Returns a leader schedule with optional validator-identity filtering.</summary>
-    /// <param name="options">Slot, identity, and commitment options.</param>
+    /// <summary>Returns a leader schedule with optional validator-identity filtering and vote-account keys.</summary>
+    /// <param name="options">Slot, validator identity filter, key selection, and commitment options.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The leader schedule, or <c>null</c> when unavailable.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<IReadOnlyDictionary<string, IReadOnlyList<ulong>>?> GetLeaderScheduleWithOptionsAsync(
         GetLeaderScheduleOptions options,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
         return SendNullableAsync<IReadOnlyDictionary<string, IReadOnlyList<ulong>>?>(
-            RpcRequests.GetLeaderSchedule(options.Slot, options.Commitment, options.Identity), cancellationToken);
+            RpcRequests.GetLeaderSchedule(options.Slot, options.Commitment, options.Identity, options.KeyByVoteAccount), cancellationToken);
     }
+
+    /// <summary>
+    /// Returns the Alpenglow validator active-set rank map for the epoch containing <paramref name="slot"/>.
+    /// The node always uses finalized state and preserves the full-map total stake when filtering by identity.
+    /// Requires node support for <c>getVatActiveSetRankMap</c>.
+    /// </summary>
+    /// <param name="slot">A slot in the epoch whose active-set rank map is requested.</param>
+    /// <param name="options">Validator identity and minimum finalized context slot; defaults to an unfiltered query.</param>
+    /// <param name="cancellationToken">A token to cancel the request.</param>
+    /// <returns>The finalized bank context and a nullable rank map. A null value means epoch stakes are unavailable; an empty validator list means no identity matched.</returns>
+    /// <exception cref="RpcException">The node returned a JSON-RPC error, including an unsupported method or minimum context slot not reached.</exception>
+    /// <exception cref="JsonException">The node returned a malformed context or rank map.</exception>
+    /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
+    public Task<RpcContextValue<VatActiveSetRankMap?>> GetVatActiveSetRankMapAsync(
+        ulong slot,
+        GetVatActiveSetRankMapOptions? options = null,
+        CancellationToken cancellationToken = default)
+        => SendAsync<RpcContextValue<VatActiveSetRankMap?>>(
+            RpcRequests.GetVatActiveSetRankMap(slot, options?.Identity, options?.MinContextSlot), cancellationToken);
 
     /// <summary>
     /// Returns the confirmed block slots from <paramref name="startSlot"/> through <paramref name="endSlot"/>
@@ -1800,7 +1699,7 @@ public class SolanaRpcClient
     /// <returns>The slots that produced a block, in ascending order.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<IReadOnlyList<ulong>> GetBlocksAsync(
         ulong startSlot,
         ulong? endSlot = null,
@@ -1817,7 +1716,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<IReadOnlyList<ulong>> GetBlocksWithOptionsAsync(
         ulong startSlot,
         ulong? endSlot,
@@ -1837,7 +1736,7 @@ public class SolanaRpcClient
     /// <returns>The cluster nodes and their network addresses.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<ClusterNode>> GetClusterNodesAsync(CancellationToken cancellationToken = default)
         => RequireNonNullEntries(
             await SendAsync<ClusterNode[]>(RpcRequests.GetClusterNodes(), cancellationToken),
@@ -1853,7 +1752,7 @@ public class SolanaRpcClient
     /// <returns>The parsed account, or <c>null</c> if no account exists at <paramref name="account"/>.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ParsedAccountInfo?> GetParsedAccountInfoAsync(
         PublicKey account,
         Commitment? commitment = null,
@@ -1873,7 +1772,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ParsedAccountInfo?> GetParsedAccountInfoWithOptionsAsync(
         PublicKey account,
         RpcContextOptions options,
@@ -1891,7 +1790,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<RpcContextValue<ParsedAccountInfo?>> GetParsedAccountInfoWithContextAsync(
         PublicKey account,
         RpcContextOptions options,
@@ -1912,7 +1811,7 @@ public class SolanaRpcClient
     /// <returns>The block's commitment; its <see cref="BlockCommitment.Commitment"/> is <c>null</c> for an unknown block.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<BlockCommitment> GetBlockCommitmentAsync(ulong slot, CancellationToken cancellationToken = default)
         => SendAsync<BlockCommitment>(RpcRequests.GetBlockCommitment(slot), cancellationToken);
 
@@ -1929,7 +1828,7 @@ public class SolanaRpcClient
     /// <returns>The block production per identity and the covered slot range.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<BlockProduction> GetBlockProductionAsync(
         Commitment commitment = Commitment.Confirmed,
         PublicKey? identity = null,
@@ -1952,7 +1851,7 @@ public class SolanaRpcClient
     /// <returns>The block time in Unix seconds, or <c>null</c> when unavailable.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error (for example, for a slot it has not processed).</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<long?> GetBlockTimeAsync(ulong slot, CancellationToken cancellationToken = default)
         => SendNullableAsync<long?>(RpcRequests.GetBlockTime(slot), cancellationToken);
 
@@ -1967,7 +1866,7 @@ public class SolanaRpcClient
     /// <returns>The slots that produced a block, in ascending order.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<IReadOnlyList<ulong>> GetBlocksWithLimitAsync(
         ulong startSlot,
         ulong limit,
@@ -1984,7 +1883,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<IReadOnlyList<ulong>> GetBlocksWithLimitWithOptionsAsync(
         ulong startSlot,
         ulong limit,
@@ -2009,7 +1908,7 @@ public class SolanaRpcClient
     /// <returns>The epoch schedule.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<EpochSchedule> GetEpochScheduleAsync(CancellationToken cancellationToken = default)
         => SendAsync<EpochSchedule>(RpcRequests.GetEpochSchedule(), cancellationToken);
 
@@ -2021,7 +1920,7 @@ public class SolanaRpcClient
     /// <returns>The first available block's slot.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetFirstAvailableBlockAsync(CancellationToken cancellationToken = default)
         => SendAsync<ulong>(RpcRequests.GetFirstAvailableBlock(), cancellationToken);
 
@@ -2033,7 +1932,7 @@ public class SolanaRpcClient
     /// <returns>The genesis hash (base58).</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<string> GetGenesisHashAsync(CancellationToken cancellationToken = default)
         => SendAsync<string>(RpcRequests.GetGenesisHash(), cancellationToken);
 
@@ -2045,7 +1944,7 @@ public class SolanaRpcClient
     /// <returns>The full and (when present) incremental snapshot slots.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error (for example, when it has no snapshot).</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<HighestSnapshotSlot> GetHighestSnapshotSlotAsync(CancellationToken cancellationToken = default)
         => SendAsync<HighestSnapshotSlot>(RpcRequests.GetHighestSnapshotSlot(), cancellationToken);
 
@@ -2057,7 +1956,7 @@ public class SolanaRpcClient
     /// <returns>The node's identity public key.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<PublicKey> GetIdentityAsync(CancellationToken cancellationToken = default)
     {
         var result = await SendAsync<NodeIdentity>(RpcRequests.GetIdentity(), cancellationToken);
@@ -2073,7 +1972,7 @@ public class SolanaRpcClient
     /// <returns>The inflation parameters.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<InflationGovernor> GetInflationGovernorAsync(
         Commitment commitment = Commitment.Confirmed,
         CancellationToken cancellationToken = default)
@@ -2087,7 +1986,7 @@ public class SolanaRpcClient
     /// <returns>The current inflation rate split.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<InflationRate> GetInflationRateAsync(CancellationToken cancellationToken = default)
         => SendAsync<InflationRate>(RpcRequests.GetInflationRate(), cancellationToken);
 
@@ -2096,13 +1995,14 @@ public class SolanaRpcClient
     /// circulating-supply split. Results may be cached up to two hours by the node.
     /// See <see href="https://solana.com/docs/rpc/http/getlargestaccounts">getLargestAccounts</see>.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="commitment">The commitment level to query at.</param>
     /// <param name="filter">Restrict results to circulating or non-circulating accounts; both when null.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The largest accounts, largest first.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<LargestAccount>> GetLargestAccountsAsync(
         Commitment commitment = Commitment.Confirmed,
         LargestAccountsFilter? filter = null,
@@ -2115,13 +2015,14 @@ public class SolanaRpcClient
     }
 
     /// <summary>Returns the largest accounts with explicit filtering and server-side sorting control.</summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="options">Commitment, circulating-supply filter, and sorting options.</param>
     /// <param name="cancellationToken">A token to cancel the request.</param>
     /// <returns>The largest accounts.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<LargestAccount>> GetLargestAccountsWithOptionsAsync(
         GetLargestAccountsOptions options,
         CancellationToken cancellationToken = default)
@@ -2141,7 +2042,7 @@ public class SolanaRpcClient
     /// <returns>The slot number.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetMaxRetransmitSlotAsync(CancellationToken cancellationToken = default)
         => SendAsync<ulong>(RpcRequests.GetMaxRetransmitSlot(), cancellationToken);
 
@@ -2153,7 +2054,7 @@ public class SolanaRpcClient
     /// <returns>The slot number.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetMaxShredInsertSlotAsync(CancellationToken cancellationToken = default)
         => SendAsync<ulong>(RpcRequests.GetMaxShredInsertSlot(), cancellationToken);
 
@@ -2166,7 +2067,7 @@ public class SolanaRpcClient
     /// <returns>The performance samples, newest first.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<PerformanceSample>> GetRecentPerformanceSamplesAsync(
         int? limit = null,
         CancellationToken cancellationToken = default)
@@ -2183,7 +2084,7 @@ public class SolanaRpcClient
     /// <returns>The current slot leader's identity public key.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<PublicKey> GetSlotLeaderAsync(
         Commitment commitment = Commitment.Confirmed,
         CancellationToken cancellationToken = default)
@@ -2196,7 +2097,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<PublicKey> GetSlotLeaderWithOptionsAsync(
         RpcContextOptions options,
         CancellationToken cancellationToken = default)
@@ -2215,7 +2116,7 @@ public class SolanaRpcClient
     /// <returns>The minimum delegation in lamports.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ulong> GetStakeMinimumDelegationAsync(
         Commitment commitment = Commitment.Confirmed,
         CancellationToken cancellationToken = default)
@@ -2233,7 +2134,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<ulong> GetStakeMinimumDelegationWithOptionsAsync(
         RpcContextOptions options,
         CancellationToken cancellationToken = default)
@@ -2251,6 +2152,7 @@ public class SolanaRpcClient
     /// <see cref="AccountInfo.Data"/>.
     /// See <see href="https://solana.com/docs/rpc/http/gettokenaccountsbydelegate">getTokenAccountsByDelegate</see>.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="delegateAccount">The delegate the token accounts are approved to.</param>
     /// <param name="mint">The token mint to filter by.</param>
     /// <param name="commitment">The commitment level to query at.</param>
@@ -2258,7 +2160,7 @@ public class SolanaRpcClient
     /// <returns>The matching token accounts; empty when none.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<ProgramAccount>> GetTokenAccountsByDelegateAsync(
         PublicKey delegateAccount,
         PublicKey mint,
@@ -2278,6 +2180,7 @@ public class SolanaRpcClient
     /// <summary>
     /// Returns token accounts approved to a delegate, filtered by either mint or SPL Token program.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="delegateAccount">The delegate the token accounts are approved to.</param>
     /// <param name="filter">The mutually exclusive mint or token-program filter.</param>
     /// <param name="options">Base64 slicing, commitment, and minimum-context-slot options; node defaults when <c>null</c>.</param>
@@ -2286,7 +2189,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="filter"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<ProgramAccount>> GetTokenAccountsByDelegateWithFilterAsync(
         PublicKey delegateAccount,
         TokenAccountsFilter filter,
@@ -2302,6 +2205,7 @@ public class SolanaRpcClient
     /// <summary>
     /// Returns filtered delegated token accounts with the exact upstream account encoding and read configuration.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="delegateAccount">The delegate the token accounts are approved to.</param>
     /// <param name="filter">The mutually exclusive mint or token-program filter.</param>
     /// <param name="options">The exact upstream account configuration.</param>
@@ -2310,7 +2214,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="filter"/> or <paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<IReadOnlyList<RpcProgramAccount>> GetTokenAccountsByDelegateWithOptionsAsync(
         PublicKey delegateAccount,
         TokenAccountsFilter filter,
@@ -2326,6 +2230,7 @@ public class SolanaRpcClient
     /// <summary>
     /// Returns exact-encoding delegated token accounts together with the slot context used by the node.
     /// </summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="delegateAccount">The delegate the token accounts are approved to.</param>
     /// <param name="filter">The mutually exclusive mint or token-program filter.</param>
     /// <param name="options">The exact upstream account configuration.</param>
@@ -2334,7 +2239,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="filter"/> or <paramref name="options"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<RpcContextValue<RpcProgramAccount[]>> GetTokenAccountsByDelegateWithOptionsAndContextAsync(
         PublicKey delegateAccount,
         TokenAccountsFilter filter,
@@ -2357,6 +2262,7 @@ public class SolanaRpcClient
     }
 
     /// <summary>Returns filtered delegated token accounts together with their slot context.</summary>
+    /// <remarks>Agave 4.5 deprecates this scan RPC; the Agave 5.0 development server removes it. Availability depends on the node version.</remarks>
     /// <param name="delegateAccount">The delegate the token accounts are approved to.</param>
     /// <param name="filter">The mutually exclusive mint or token-program filter.</param>
     /// <param name="options">Base64 slicing, commitment, and minimum-context-slot options; node defaults when <c>null</c>.</param>
@@ -2365,7 +2271,7 @@ public class SolanaRpcClient
     /// <exception cref="ArgumentNullException"><paramref name="filter"/> is <c>null</c>.</exception>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task<RpcContextValue<ProgramAccount[]>> GetTokenAccountsByDelegateWithContextAsync(
         PublicKey delegateAccount,
         TokenAccountsFilter filter,
@@ -2395,7 +2301,7 @@ public class SolanaRpcClient
     /// <returns>The minimum ledger slot.</returns>
     /// <exception cref="RpcException">The node returned a JSON-RPC error.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public Task<ulong> GetMinimumLedgerSlotAsync(CancellationToken cancellationToken = default)
         => SendAsync<ulong>(RpcRequests.MinimumLedgerSlot(), cancellationToken);
 
@@ -2411,65 +2317,9 @@ public class SolanaRpcClient
         using var message = new HttpRequestMessage(HttpMethod.Post, string.Empty);
         message.Content = JsonContent.Create(requests, RpcJson.TypeInfo<IReadOnlyList<RpcRequest>>());
 
-        using var response = await _httpClient.SendAsync(
-            message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-
-        response.EnsureSuccessStatusCode();
-
-        var body = await ReadResponseBodyAsync(response.Content, cancellationToken);
+        var body = await SendAndReadResponseAsync(message, cancellationToken);
         using var document = JsonDocument.Parse(body);
         return document.RootElement.Clone();
-    }
-
-    // processed < confirmed < finalized; the Commitment enum is not declared in that order, so rank explicitly.
-    private static int CommitmentRank(Commitment commitment) => commitment switch
-    {
-        Commitment.Processed => 0,
-        Commitment.Confirmed => 1,
-        Commitment.Finalized => 2,
-        _ => 1
-    };
-
-    private static int StatusRank(SignatureStatus status)
-    {
-        if (status.ConfirmationStatus is not null)
-        {
-            return status.ConfirmationStatus switch
-            {
-                "processed" => 0,
-                "confirmed" => 1,
-                "finalized" => 2,
-                _ => -1
-            };
-        }
-
-        // Older nodes omitted confirmationStatus. Match the upstream confirmation loop exactly:
-        // zero or one confirmation is still processed, more than one is confirmed, and null is rooted/finalized.
-        return status.Confirmations switch
-        {
-            null => 2,
-            > 1 => 1,
-            _ => 0
-        };
-    }
-
-    private static async Task CancelAfterAsync(CancellationTokenSource source, TimeSpan timeout)
-    {
-        try
-        {
-            while (timeout > MaximumTimerDelay)
-            {
-                await Task.Delay(MaximumTimerDelay, source.Token);
-                timeout -= MaximumTimerDelay;
-            }
-
-            await Task.Delay(timeout, source.Token);
-            await source.CancelAsync();
-        }
-        catch (OperationCanceledException) when (source.IsCancellationRequested)
-        {
-            // Confirmation finished or caller cancellation won; the timeout task only needs to stop.
-        }
     }
 
     private static ParsedTransaction? RequireConfirmedParsedTransaction(ParsedTransaction? transaction)
@@ -2684,13 +2534,36 @@ public class SolanaRpcClient
         if (request.Method == RpcMethods.RequestAirdrop)
             message.Options.Set(DisableRetriesKey, true);
 
-        using var response = await _httpClient.SendAsync(
-            message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-
-        response.EnsureSuccessStatusCode();
-
-        var body = await ReadResponseBodyAsync(response.Content, cancellationToken);
+        var body = await SendAndReadResponseAsync(message, cancellationToken);
         return DeserializeEnvelope<T>(body.Span, request.Id, allowNullResult);
+    }
+
+    private async Task<ReadOnlyMemory<byte>> SendAndReadResponseAsync(
+        HttpRequestMessage message,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = new HttpRequestDeadline(_httpClient.Timeout, cancellationToken);
+        message.Options.Set(HttpRequestDeadline.RequestKey, deadline);
+
+        try
+        {
+            using var response = await _httpClient.SendAsync(
+                message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            deadline.Token.ThrowIfCancellationRequested();
+            return await ReadResponseBodyAsync(response.Content, deadline.Token);
+        }
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(exception.Message, exception, cancellationToken);
+        }
+        catch (OperationCanceledException exception) when (deadline.Token.IsCancellationRequested)
+        {
+            throw new TaskCanceledException(
+                "The JSON-RPC HTTP request timed out while sending or reading the response body.",
+                new TimeoutException("The configured HTTP request deadline elapsed.", exception),
+                deadline.Token);
+        }
     }
 
     private async Task<ReadOnlyMemory<byte>> ReadResponseBodyAsync(HttpContent content, CancellationToken cancellationToken)

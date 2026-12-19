@@ -122,7 +122,35 @@ public static class UpgradeableBpfLoaderProgramTests
         [Test]
         public void MatchesPinnedWincodeBincodeCompatibilityVector() =>
             Hex(UpgradeableBpfLoaderProgram.DeployInstruction(Pk(1), Pk(2), Pk(3), Pk(4), 42))
-                .Should().Be("020000002a0000000000000001");
+                .Should().Be("020000002a00000000000000");
+
+        [TestCase(true)]
+        public void Accounts_MatchLoaderV9OrderAndFlags(bool closeBuffer)
+        {
+            // Act
+            var instruction = UpgradeableBpfLoaderProgram.DeployInstruction(Pk(1), Pk(2), Pk(3), Pk(4), 42, closeBuffer);
+
+            // Assert
+            Metas(instruction).Should().Equal(
+                (Pk(1), true, true),
+                (UpgradeableBpfLoaderProgram.GetProgramDataAddress(Pk(2)), false, true),
+                (Pk(2), false, true),
+                (Pk(3), false, true),
+                (PublicKey.Parse("SysvarRent111111111111111111111111111111111"), false, false),
+                (PublicKey.Parse("SysvarC1ock11111111111111111111111111111111"), false, false),
+                (SystemProgram.ProgramId, false, false),
+                (Pk(4), true, false));
+        }
+
+        [Test]
+        public void PreserveBuffer_Throws()
+        {
+            // Act
+            Action act = static () => UpgradeableBpfLoaderProgram.DeployInstruction(Pk(1), Pk(2), Pk(3), Pk(4), 42, false);
+
+            // Assert
+            act.Should().Throw<ArgumentException>().WithParameterName("closeBuffer");
+        }
     }
 
     [TestFixture]
@@ -130,8 +158,35 @@ public static class UpgradeableBpfLoaderProgramTests
     {
         [Test]
         public void MatchesPinnedWincodeBincodeCompatibilityVector() =>
-            Hex(UpgradeableBpfLoaderProgram.Upgrade(Pk(1), Pk(2), Pk(3), Pk(4), false))
-                .Should().Be("0300000000");
+            Hex(UpgradeableBpfLoaderProgram.Upgrade(Pk(1), Pk(2), Pk(3), Pk(4)))
+                .Should().Be("03000000");
+
+        [TestCase(true)]
+        public void Accounts_MatchLoaderV9OrderAndFlags(bool closeBuffer)
+        {
+            // Act
+            var instruction = UpgradeableBpfLoaderProgram.Upgrade(Pk(1), Pk(2), Pk(3), Pk(4), closeBuffer);
+
+            // Assert
+            Metas(instruction).Should().Equal(
+                (UpgradeableBpfLoaderProgram.GetProgramDataAddress(Pk(1)), false, true),
+                (Pk(1), false, true),
+                (Pk(2), false, true),
+                (Pk(4), false, true),
+                (PublicKey.Parse("SysvarRent111111111111111111111111111111111"), false, false),
+                (PublicKey.Parse("SysvarC1ock11111111111111111111111111111111"), false, false),
+                (Pk(3), true, false));
+        }
+
+        [Test]
+        public void PreserveBuffer_Throws()
+        {
+            // Act
+            Action act = static () => UpgradeableBpfLoaderProgram.Upgrade(Pk(1), Pk(2), Pk(3), Pk(4), false);
+
+            // Assert
+            act.Should().Throw<ArgumentException>().WithParameterName("closeBuffer");
+        }
     }
 
     [TestFixture]
@@ -148,8 +203,40 @@ public static class UpgradeableBpfLoaderProgramTests
     {
         [Test]
         public void MatchesPinnedWincodeBincodeCompatibilityVector() =>
-            Hex(UpgradeableBpfLoaderProgram.Close(Pk(1), Pk(2), Pk(3), Pk(4), true))
-                .Should().Be("0500000001");
+            Hex(UpgradeableBpfLoaderProgram.Close(Pk(1), Pk(2), Pk(3), Pk(4)))
+                .Should().Be("05000000");
+
+        [TestCase(false)]
+        public void AssociatedProgram_MatchesLoaderV9OrderAndFlags(bool tombstone)
+        {
+            // Act
+            var instruction = UpgradeableBpfLoaderProgram.Close(Pk(1), Pk(2), Pk(3), Pk(4), tombstone);
+
+            // Assert
+            Metas(instruction).Should().Equal(
+                (Pk(1), false, true), (Pk(2), false, true), (Pk(3), true, false), (Pk(4), false, true));
+        }
+
+        [Test]
+        public void MissingAuthorityAndProgram_EncodesUninitializedClose()
+        {
+            // Act
+            var instruction = UpgradeableBpfLoaderProgram.Close(Pk(1), Pk(2), null, null);
+
+            // Assert
+            instruction.Data.Should().Equal(5, 0, 0, 0);
+            Metas(instruction).Should().Equal((Pk(1), false, true), (Pk(2), false, true));
+        }
+
+        [Test]
+        public void Tombstone_Throws()
+        {
+            // Act
+            Action act = static () => UpgradeableBpfLoaderProgram.Close(Pk(1), Pk(2), Pk(3), Pk(4), true);
+
+            // Assert
+            act.Should().Throw<ArgumentException>().WithParameterName("tombstone");
+        }
     }
 
     [TestFixture]
@@ -186,16 +273,27 @@ public static class UpgradeableBpfLoaderProgramTests
                 UpgradeableBpfLoaderState.ProgramMetadataLength,
                 UpgradeableBpfLoaderProgram.ProgramId);
             var expectedDeploy = UpgradeableBpfLoaderProgram.DeployInstruction(
-                Pk(1), Pk(2), Pk(3), Pk(4), maximumProgramLength, closeBuffer: false);
+                Pk(1), Pk(2), Pk(3), Pk(4), maximumProgramLength, closeBuffer: true);
 
             // Act
             var instructions = UpgradeableBpfLoaderProgram.DeployWithMaximumProgramLength(
-                Pk(1), Pk(2), Pk(3), Pk(4), lamports, maximumProgramLength, closeBuffer: false);
+                Pk(1), Pk(2), Pk(3), Pk(4), lamports, maximumProgramLength, closeBuffer: true);
 
             // Assert
             instructions.Should().HaveCount(2);
             instructions[0].Should().BeEquivalentTo(expectedCreate);
             instructions[1].Should().BeEquivalentTo(expectedDeploy);
+        }
+
+        [Test]
+        public void PreserveBuffer_ThrowsBeforeConstructingInstructions()
+        {
+            // Act
+            Action act = static () => UpgradeableBpfLoaderProgram.DeployWithMaximumProgramLength(
+                Pk(1), Pk(2), Pk(3), Pk(4), 123, 456, false);
+
+            // Assert
+            act.Should().Throw<ArgumentException>().WithParameterName("closeBuffer");
         }
     }
 
@@ -266,7 +364,7 @@ public static class UpgradeableBpfLoaderProgramTests
             var instruction = UpgradeableBpfLoaderProgram.CloseBuffer(Pk(1), Pk(2), Pk(3));
 
             // Assert
-            instruction.Data.Should().Equal(5, 0, 0, 0, 0);
+            instruction.Data.Should().Equal(5, 0, 0, 0);
             Metas(instruction).Should().Equal(
                 (Pk(1), false, true),
                 (Pk(2), false, true),

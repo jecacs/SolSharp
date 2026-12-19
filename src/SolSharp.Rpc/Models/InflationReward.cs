@@ -16,10 +16,17 @@ public sealed record InflationReward
     [JsonRequired]
     public ulong EffectiveSlot { get; init; }
 
-    /// <summary>The reward amount, in lamports.</summary>
+    /// <summary>The total reward amount, in lamports, including any <see cref="BlockRewardAmount"/>.</summary>
     [JsonPropertyName("amount")]
     [JsonRequired]
     public ulong Amount { get; init; }
+
+    /// <summary>
+    /// The block-revenue component of <see cref="Amount"/>, in lamports, when reported and activated for
+    /// the rewarded epoch. Omitted or null values remain <c>null</c>; zero is a reported zero component.
+    /// </summary>
+    [JsonPropertyName("blockRewardAmount")]
+    public ulong? BlockRewardAmount { get; init; }
 
     /// <summary>The account balance, in lamports, after the reward was applied.</summary>
     [JsonPropertyName("postBalance")]

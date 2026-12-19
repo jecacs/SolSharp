@@ -24,7 +24,7 @@ public sealed record Reward
 
     /// <summary>
     /// The pinned reward variant: <c>Fee</c>, <c>Rent</c>, <c>Staking</c>, <c>Voting</c>,
-    /// <c>DeactivatedStake</c>, or <c>null</c>.
+    /// <c>DeactivatedStake</c>, <c>BlockRevenueSharing</c>, <c>VATDebit</c>, or <c>null</c>.
     /// </summary>
     [JsonPropertyName("rewardType")]
     public string? RewardType
@@ -32,7 +32,7 @@ public sealed record Reward
         get;
         init
         {
-            if (value is not null and not "Fee" and not "Rent" and not "Staking" and not "Voting" and not "DeactivatedStake")
+            if (value is not null and not "Fee" and not "Rent" and not "Staking" and not "Voting" and not "DeactivatedStake" and not "BlockRevenueSharing" and not "VATDebit")
                 throw new JsonException("Unknown reward type.");
 
             field = value;

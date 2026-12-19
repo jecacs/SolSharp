@@ -52,8 +52,17 @@ public static class Slip10Tests
         }
 
         [TestCase("m/+1'")]
+        [TestCase("m/-1'")]
         [TestCase("m/ 1'")]
         [TestCase("m/1 '")]
+        [TestCase("m/1\0'")]
+        [TestCase("m/\01'")]
+        [TestCase("m/1\0\0'")]
+        [TestCase("m/\0'")]
+        [TestCase("m/١'")]
+        [TestCase("m/１'")]
+        [TestCase("m/2147483648'")]
+        [TestCase("m/4294967296'")]
         public void NonCanonicalNumericSegment_Throws(string path)
         {
             // Act & Assert

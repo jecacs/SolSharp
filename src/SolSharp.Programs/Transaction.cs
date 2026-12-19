@@ -298,6 +298,25 @@ public sealed class Transaction
         return GetMessageHash();
     }
 
+    /// <summary>Checks a V1 transaction against explicitly supplied cluster admission settings.</summary>
+    /// <param name="options">The target cluster's known account-limit feature activations.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
+    /// <exception cref="InvalidOperationException">This transaction is not V1.</exception>
+    /// <exception cref="FormatException">A strict V1 constraint, account-lock limit, or transaction size limit is exceeded.</exception>
+    /// <remarks>
+    /// Uses the captured message bytes after signing or deserialization, matching serialization even
+    /// when the original object graph is mutated. Includes all required signature slots in the size
+    /// limit. This local preflight neither verifies signatures nor guarantees cluster acceptance.
+    /// </remarks>
+    public void ValidateV1ForSubmission(TransactionAdmissionOptionsV1 options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (Message is not MessageV1 v1)
+            throw new InvalidOperationException("V1 admission checks require a V1 transaction.");
+        var effectiveMessage = _signedMessageBytes is { } captured ? MessageV1.Deserialize(captured) : v1;
+        effectiveMessage.ValidateForSubmission(options);
+    }
+
     /// <summary>
     /// Serializes the transaction to its version-specific wire bytes. Legacy and v0 place signatures first;
     /// V1 places the message first and its fixed number of signatures last.

@@ -20,8 +20,8 @@ namespace SolSharp.Rpc.Streaming;
 /// <see cref="System.Threading.Channels.ChannelReader{T}"/> (which unsubscribes when its token is cancelled).
 /// When <see cref="SolanaWsClientOptions.AutoReconnect"/> is enabled (the default), a dropped connection
 /// is transparently re-established and the active subscriptions are replayed onto it.
-/// A notification that fails to decode faults only its own subscription; the connection and the other
-/// subscriptions are unaffected.
+/// A notification that fails to decode faults its own subscription. Cleanup runs independently of
+/// notification routing; a stalled transport or exhausted cleanup bound can end the shared connection.
 /// </summary>
 public sealed class SolanaWsClient : IAsyncDisposable
 {
@@ -48,6 +48,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
     private Task? _disposeTask;
     private ClientPhase _phase;
     private int _sendOperationCount;
+    private int _cleanupOperationCount;
     private TaskCompletionSource? _sendOperationsDrained;
     private int _cancellationRegistrationCount;
 
@@ -274,9 +275,9 @@ public sealed class SolanaWsClient : IAsyncDisposable
 
     /// <summary>
     /// Subscribes to new votes observed in gossip, before they land in a block. Ending the enumeration
-    /// sends the matching unsubscribe. This subscription is marked unstable by Solana and is only
-    /// available on nodes started with <c>--rpc-pubsub-enable-vote-subscription</c>; on other nodes the
-    /// subscribe call is rejected.
+    /// sends the matching unsubscribe. Older nodes require <c>--rpc-pubsub-enable-vote-subscription</c>.
+    /// Agave 4.5.0 accepts this deprecated compatibility subscription but never emits votes; its
+    /// development successor removes the method. An acknowledgement does not imply votes will arrive.
     /// See <see href="https://solana.com/docs/rpc/websocket/votesubscribe">voteSubscribe</see>.
     /// </summary>
     /// <param name="cancellationToken">Stops the subscription when cancelled.</param>
@@ -375,7 +376,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Subscribes to an account with the complete set of configuration fields that pinned Agave actually
+    /// Subscribes to an account with the complete set of configuration fields that Agave 4.5.0 actually
     /// applies. The returned account-data union preserves binary, base58, base64, jsonParsed (including its
     /// binary fallback), and base64+zstd responses without guessing a branch.
     /// </summary>
@@ -399,7 +400,8 @@ public sealed class SolanaWsClient : IAsyncDisposable
             new AccountInfoConfig
             {
                 Encoding = options.Encoding is { } encoding ? encoding.WireName : null,
-                Commitment = options.Commitment
+                Commitment = options.Commitment,
+                DataSlice = options.DataSlice
             }
         ];
         await RegisterAsync("accountSubscribe", parameters, "accountUnsubscribe", sink, cancellationToken);
@@ -464,7 +466,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Subscribes to a program with the complete set of configuration fields that pinned Agave actually
+    /// Subscribes to a program with the complete set of configuration fields that Agave 4.5.0 actually
     /// applies. The returned account-data union preserves every supported encoding branch exactly.
     /// </summary>
     /// <param name="program">The owning program to watch.</param>
@@ -488,7 +490,8 @@ public sealed class SolanaWsClient : IAsyncDisposable
             {
                 Encoding = options.Encoding is { } encoding ? encoding.WireName : null,
                 Commitment = options.Commitment,
-                Filters = options.Filters?.Select(static filter => filter.Payload).ToArray()
+                Filters = options.Filters?.Select(static filter => filter.Payload).ToArray(),
+                DataSlice = options.DataSlice
             }
         ];
         await RegisterAsync("programSubscribe", parameters, "programUnsubscribe", sink, cancellationToken);
@@ -905,7 +908,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 {
                     Encoding = config.Encoding ?? "binary",
                     Commitment = config.Commitment ?? Commitment.Finalized,
-                    DataSlice = config.DataSlice
+                    DataSlice = NormalizeDataSlice(config.DataSlice)
                 }
             ],
             ("programSubscribe", [var program, ProgramAccountsConfig config]) =>
@@ -915,7 +918,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 {
                     Encoding = config.Encoding ?? "binary",
                     Commitment = config.Commitment ?? Commitment.Finalized,
-                    DataSlice = config.DataSlice,
+                    DataSlice = NormalizeDataSlice(config.DataSlice),
                     Filters = NormalizeProgramFilters(config.Filters),
                     WithContext = config.WithContext ?? false
                 }
@@ -949,6 +952,14 @@ public sealed class SolanaWsClient : IAsyncDisposable
         return JsonSerializer
             .Serialize(new() { Id = 0, Method = method, Params = normalized }, RpcJson.TypeInfo<RpcRequest>());
     }
+
+    private static string? CreateLogsAliasKey(string method, object[] parameters)
+        => (method, parameters) is ("logsSubscribe", ["all" or "allWithVotes", CommitmentConfig config])
+            ? CreateCoalescingKey(method, ["all", config])
+            : null;
+
+    private static DataSlice? NormalizeDataSlice(DataSlice? dataSlice)
+        => dataSlice is { Length: 0 } ? new(0, 0) : dataSlice;
 
     private static object NormalizeProgramFilter(object filter)
     {
@@ -1208,6 +1219,9 @@ public sealed class SolanaWsClient : IAsyncDisposable
         ConnectionEpoch epoch,
         CancellationToken cancellationToken)
     {
+        using var deadline = new CancellationTokenSource(_options.SubscriptionAckTimeout);
+        using var waiterCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken, deadline.Token);
         PendingSubscribe pending;
         Task<ulong> acknowledgement;
         var ownsRequest = false;
@@ -1262,24 +1276,25 @@ public sealed class SolanaWsClient : IAsyncDisposable
                     CancellationToken.None,
                     pending: pending);
 
+                // The observer owns any send that outlives this waiter, including failure after an
+                // ACK or caller cancellation. Its transport reservation is drained during disposal.
+                _ = ObservePendingSendAsync(sendTask, pending);
                 try
                 {
                     // The physical request is shared by every coalesced local subscriber. Caller
                     // cancellation stops only this waiter; the pending group owns the transport send.
                     // A compatible late ACK may also make this send redundant while it is blocked.
-                    var completed = await Task.WhenAny(sendTask, acknowledgement).WaitAsync(cancellationToken);
+                    var completed = await Task.WhenAny(sendTask, acknowledgement).WaitAsync(waiterCancellation.Token);
                     if (ReferenceEquals(completed, acknowledgement))
                     {
-                        _ = ObservePendingSendAsync(sendTask, pending);
                         await acknowledgement;
                         return;
                     }
 
                     await sendTask;
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (waiterCancellation.IsCancellationRequested)
                 {
-                    _ = ObservePendingSendAsync(sendTask, pending);
                     throw;
                 }
                 catch (Exception exception)
@@ -1291,7 +1306,26 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 }
             }
 
-            await acknowledgement.WaitAsync(_options.SubscriptionAckTimeout, cancellationToken);
+            await acknowledgement.WaitAsync(waiterCancellation.Token);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (AbandonPendingOrObserveAcknowledged(pending, subscription, acknowledgement))
+                return;
+
+            // WaitAsync uses the linked deadline token internally. Preserve the public caller's
+            // token rather than exposing that short-lived source in the cancellation exception.
+            throw new OperationCanceledException(cancellationToken);
+        }
+        catch (OperationCanceledException exception)
+            when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            if (AbandonPendingOrObserveAcknowledged(pending, subscription, acknowledgement))
+                return;
+
+            throw new TimeoutException(
+                $"The node did not establish '{subscription.SubscribeMethod}' within {_options.SubscriptionAckTimeout}.",
+                exception);
         }
         catch (TimeoutException exception)
         {
@@ -1351,6 +1385,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 return;
 
             _pending.Remove(pending.RequestId);
+            pending.Resolved.TrySetResult();
             pending.State = PendingState.Failed;
             foreach (var subscription in pending.Subscriptions)
             {
@@ -1360,6 +1395,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
 
             pending.ClearSubscriptions();
             pending.Acked.TrySetException(exception);
+            _ = pending.Acked.Task.Exception;
         }
     }
 
@@ -1399,6 +1435,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
         else
         {
             _pending.Remove(pending.RequestId);
+            pending.Resolved.TrySetResult();
             pending.State = PendingState.Failed;
         }
     }
@@ -1516,22 +1553,28 @@ public sealed class SolanaWsClient : IAsyncDisposable
             _cancellationRegistrationCount--;
         }
 
-        var reservationHeld = unsubscribeBinding is not null && TryReserveSendLocked(unsubscribeBinding.Value.Epoch);
+        var reservationHeld = unsubscribeBinding is not null && TryReserveCleanupLocked(unsubscribeBinding.Value.Epoch);
         return new(subscription, exception, unsubscribeBinding, closingRoute, registration, reservationHeld);
     }
 
-    private async Task ExecuteTerminalWorkAsync(TerminalWork work)
+    private async Task ExecuteTerminalWorkAsync(TerminalWork work, bool awaitUnsubscribe = true)
     {
         work.Subscription.Sink.Complete(work.Exception);
         if (work.CancellationRegistration is { } registration)
             await registration.DisposeAsync();
 
         if (work.Binding is not null)
-            await SendUnsubscribeReservedAsync(
+        {
+            // The reservation owns cleanup until completion and disposal joins it. Routing must
+            // never wait for the physical writer or a sibling subscription's unsubscribe.
+            var cleanup = SendUnsubscribeReservedAsync(
                 work.Binding.Value,
                 work.Subscription.UnsubscribeMethod,
                 work.SendReservationHeld,
                 work.ClosingRoute);
+            if (awaitUnsubscribe)
+                await cleanup;
+        }
     }
 
     private async Task SendUnsubscribeReservedAsync(
@@ -1543,21 +1586,45 @@ public sealed class SolanaWsClient : IAsyncDisposable
         if (!reservationHeld)
             return;
 
+        using var cleanupDeadline = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token, binding.Epoch.Token);
+        cleanupDeadline.CancelAfter(_options.SubscriptionAckTimeout);
         try
         {
             int requestId;
             lock (_stateGate)
                 requestId = ++_nextRequestId;
 
-            await SendAsync(
-                binding.Epoch,
-                new() { Id = requestId, Method = method, Params = [binding.ServerId] },
-                _lifetimeCts.Token,
-                reservationHeld: true,
-                closingRoute: closingRoute);
+            while (!await SendAsync(
+                       binding.Epoch,
+                       new() { Id = requestId, Method = method, Params = [binding.ServerId] },
+                       cleanupDeadline.Token,
+                       reservationHeld: true,
+                       closingRoute: closingRoute,
+                       releaseReservation: false))
+            {
+                Task[] responses;
+                lock (_stateGate)
+                    responses =
+                    [
+                        .. PendingRouteAcknowledgementsLocked(binding.Epoch, closingRoute!)
+                            .Select(static pending => pending.Resolved.Task)
+                    ];
+
+                // A request sent before the unsubscribe may still confirm this shared server ID.
+                // Wait outside the writer lock so its ACK can reactivate the closing route. Abandoned
+                // requests remain here until the actual response; their local Acked task is cancelled.
+                await Task.WhenAll(responses).WaitAsync(cleanupDeadline.Token);
+            }
         }
         catch (Exception exception)
         {
+            if (cleanupDeadline.IsCancellationRequested &&
+                !_lifetimeCts.IsCancellationRequested && !binding.Epoch.Token.IsCancellationRequested)
+            {
+                binding.Epoch.Fail(new TimeoutException("The WebSocket unsubscribe cleanup deadline expired.", exception));
+                await binding.Epoch.DisposeOnceAsync();
+            }
+
             if (_logger.IsEnabled(LogLevel.Debug))
             {
                 _logger.LogDebug(
@@ -1567,15 +1634,23 @@ public sealed class SolanaWsClient : IAsyncDisposable
                     binding.ServerId);
             }
         }
+        finally
+        {
+            lock (_stateGate)
+                _cleanupOperationCount--;
+            ReleaseSendReservation();
+        }
     }
 
-    private async Task SendAsync(
+    // A false result defers an unsubscribe until compatible in-flight subscription replies resolve.
+    private async Task<bool> SendAsync(
         ConnectionEpoch epoch,
         RpcRequest request,
         CancellationToken cancellationToken,
         bool reservationHeld = false,
         PendingSubscribe? pending = null,
-        RouteGroup? closingRoute = null)
+        RouteGroup? closingRoute = null,
+        bool releaseReservation = true)
     {
         if (!reservationHeld)
         {
@@ -1589,14 +1664,34 @@ public sealed class SolanaWsClient : IAsyncDisposable
         try
         {
             var json = JsonSerializer.Serialize(request, RpcJson.TypeInfo<RpcRequest>());
+            using var sendDeadline = new CancellationTokenSource(_options.SubscriptionAckTimeout);
             using var waitCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken, _lifetimeCts.Token, epoch.Token);
-            await _sendLock.WaitAsync(waitCancellation.Token);
+                cancellationToken, _lifetimeCts.Token, epoch.Token, sendDeadline.Token);
+            try
+            {
+                await _sendLock.WaitAsync(waitCancellation.Token);
+            }
+            catch (OperationCanceledException) when (
+                (sendDeadline.IsCancellationRequested || cancellationToken.IsCancellationRequested) &&
+                !_lifetimeCts.IsCancellationRequested &&
+                !epoch.Token.IsCancellationRequested)
+            {
+                var exception = new TimeoutException(
+                    $"The WebSocket send queue did not drain within {_options.SubscriptionAckTimeout}.");
+                epoch.Fail(exception);
+                await epoch.DisposeOnceAsync();
+                throw exception;
+            }
+
             try
             {
                 lock (_stateGate)
                 {
                     if (_phase != ClientPhase.Connected || !ReferenceEquals(_connection, epoch))
+                        throw ConnectionChangedBeforeSend();
+                    if (epoch.Failure is { } failure)
+                        throw new ConnectionEpochEndedException(failure);
+                    if (epoch.Token.IsCancellationRequested)
                         throw ConnectionChangedBeforeSend();
 
                     if (closingRoute is not null)
@@ -1607,8 +1702,11 @@ public sealed class SolanaWsClient : IAsyncDisposable
                             closingRoute.State != RouteState.Closing ||
                             closingRoute.Subscriptions.Count != 0)
                         {
-                            return;
+                            return true;
                         }
+
+                        if (PendingRouteAcknowledgementsLocked(epoch, closingRoute).Any())
+                            return false;
 
                         _byServerId.Remove(key);
                         closingRoute.State = RouteState.Unsubscribing;
@@ -1632,24 +1730,84 @@ public sealed class SolanaWsClient : IAsyncDisposable
                     }
                 }
 
+                // Caller cancellation never cancels a shared physical write. The finite send
+                // deadline belongs to the connection; an interrupted write makes that epoch unsafe.
                 using var transportCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-                    _lifetimeCts.Token, epoch.Token);
-                await epoch.Connection.SendAsync(json, transportCancellation.Token);
+                    _lifetimeCts.Token, epoch.Token, sendDeadline.Token, cancellationToken);
+                var transportSend = epoch.Connection.SendAsync(json, transportCancellation.Token).AsTask();
+                try
+                {
+                    await transportSend.WaitAsync(transportCancellation.Token);
+                    return true;
+                }
+                catch (OperationCanceledException) when (
+                    (sendDeadline.IsCancellationRequested || cancellationToken.IsCancellationRequested) &&
+                    !_lifetimeCts.IsCancellationRequested &&
+                    !epoch.Token.IsCancellationRequested)
+                {
+                    var exception = new TimeoutException(
+                        $"The WebSocket send did not complete within {_options.SubscriptionAckTimeout}.");
+                    epoch.Fail(exception);
+                    // Disposal aborts a transport that ignores cancellation. Keep the send lock and
+                    // reservation until its task has been observed, even during reconnect/disposal.
+                    await epoch.DisposeOnceAsync();
+                    await SuppressAsync(transportSend);
+                    throw exception;
+                }
+                catch
+                {
+                    await SuppressAsync(transportSend);
+                    throw;
+                }
             }
             finally
             {
                 _sendLock.Release();
             }
         }
+        catch (OperationCanceledException exception)
+        {
+            // Send cancellation belongs to connection lifetime, epoch or cleanup deadlines. Public
+            // subscriber cancellation is isolated in EstablishAsync and never reaches this method.
+            if (_lifetimeCts.IsCancellationRequested)
+                throw new ObjectDisposedException(nameof(SolanaWsClient), exception.Message);
+
+            throw new ConnectionEpochEndedException(epoch.Failure ?? exception);
+        }
         finally
         {
-            ReleaseSendReservation();
+            if (releaseReservation)
+                ReleaseSendReservation();
         }
+    }
+
+    private IEnumerable<PendingSubscribe> PendingRouteAcknowledgementsLocked(ConnectionEpoch epoch, RouteGroup route)
+        => _pending.Values.Where(pending =>
+            ReferenceEquals(pending.Epoch, epoch) && pending.MayHaveBeenSent &&
+            pending.LogsAliasKey is not null &&
+            !string.Equals(pending.CoalescingKey, route.CoalescingKey, StringComparison.Ordinal) &&
+            route.CanRoute(pending));
+
+    private bool TryReserveCleanupLocked(ConnectionEpoch epoch)
+    {
+        if (_cleanupOperationCount >= _options.MaxPendingSubscriptionRequests)
+        {
+            epoch.Fail(new InvalidOperationException("The maximum number of pending WebSocket cleanup requests was reached."));
+            // This idempotent task is owned and joined by the generation's run loop and client disposal.
+            _ = epoch.DisposeOnceAsync();
+            return false;
+        }
+
+        if (!TryReserveSendLocked(epoch))
+            return false;
+
+        _cleanupOperationCount++;
+        return true;
     }
 
     private bool TryReserveSendLocked(ConnectionEpoch epoch)
     {
-        if (_phase != ClientPhase.Connected || !ReferenceEquals(_connection, epoch))
+        if (_phase != ClientPhase.Connected || !ReferenceEquals(_connection, epoch) || epoch.Failure is not null)
             return false;
 
         if (_sendOperationCount++ == 0)
@@ -1678,8 +1836,13 @@ public sealed class SolanaWsClient : IAsyncDisposable
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested || epoch.Token.IsCancellationRequested)
             {
-                await SuppressAsync(replayTask);
-                return;
+                if (token.IsCancellationRequested || epoch.Failure is null)
+                {
+                    await SuppressAsync(replayTask);
+                    return;
+                }
+
+                failure = epoch.Failure;
             }
 
             if (token.IsCancellationRequested)
@@ -1688,7 +1851,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 return;
             }
 
-            var reason = failure ?? new InvalidOperationException("The WebSocket connection was closed.");
+            var reason = epoch.Failure ?? failure ?? new InvalidOperationException("The WebSocket connection was closed.");
 
             _logger.LogWarning(reason, "Solana WS connection dropped: {Reason}", reason.Message);
 
@@ -1895,6 +2058,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
             {
                 _pending.Remove(pair.Key);
                 var pending = pair.Value;
+                pending.Resolved.TrySetResult();
                 if (pending.State != PendingState.Awaiting)
                     continue;
 
@@ -2016,7 +2180,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 return;
             }
 
-            await CompletePendingResultAsync(requestId, epoch, resultElement);
+            CompletePendingResult(requestId, epoch, resultElement);
             return;
         }
 
@@ -2112,12 +2276,12 @@ public sealed class SolanaWsClient : IAsyncDisposable
                     subscription.SubscribeMethod);
                 var work = TryTerminate(subscription, exception, unsubscribe: true);
                 if (work is not null)
-                    await ExecuteTerminalWorkAsync(work);
+                    await ExecuteTerminalWorkAsync(work, awaitUnsubscribe: false);
             }
         }
     }
 
-    private async Task CompletePendingResultAsync(
+    private void CompletePendingResult(
         int requestId,
         ConnectionEpoch epoch,
         JsonElement result)
@@ -2144,6 +2308,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
             if (result.ValueKind != JsonValueKind.Number || !result.TryGetUInt64(out var subscriptionId))
             {
                 _pending.Remove(requestId);
+                pending.Resolved.TrySetResult();
                 pending.State = PendingState.Failed;
                 foreach (var subscription in subscriptions)
                     subscription.Attempt = null;
@@ -2172,6 +2337,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
             }
 
             _pending.Remove(requestId);
+            pending.Resolved.TrySetResult();
 
             if (canAccept)
             {
@@ -2237,6 +2403,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
                     else
                     {
                         _pending.Remove(equivalentPending.RequestId);
+                        equivalentPending.Resolved.TrySetResult();
                         equivalentPending.State = PendingState.Acknowledged;
                     }
 
@@ -2244,7 +2411,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 }
                 else
                 {
-                    reservationHeld = TryReserveSendLocked(epoch);
+                    reservationHeld = TryReserveCleanupLocked(epoch);
                     if (reservationHeld)
                     {
                         _byServerId.Add(key, closingRoute);
@@ -2257,7 +2424,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
         }
 
         if (lateBinding is not null)
-            await SendUnsubscribeReservedAsync(
+            _ = SendUnsubscribeReservedAsync(
                 lateBinding.Value,
                 lateUnsubscribeMethod!,
                 reservationHeld,
@@ -2282,6 +2449,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
             }
 
             _pending.Remove(requestId);
+            pending.Resolved.TrySetResult();
             method = pending.SubscribeMethod;
             var subscriptions = pending.Subscriptions.ToArray();
             var wasAwaiting = pending.State == PendingState.Awaiting && subscriptions.Length > 0;
@@ -2332,6 +2500,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
 
             foreach (var pending in _pending.Values)
             {
+                pending.Resolved.TrySetResult();
                 if (pending.State == PendingState.Awaiting)
                     pending.Acked.TrySetException(pendingException);
                 pending.State = PendingState.Failed;
@@ -2405,6 +2574,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
         private readonly string _subscribeMethod;
         private readonly string _unsubscribeMethod;
         private readonly OneShotBehavior _oneShotBehavior;
+        private readonly string? _logsAliasKey;
 
         public RouteGroup(Subscription subscription)
             : this(
@@ -2412,7 +2582,8 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 subscription.NotificationMethod,
                 subscription.UnsubscribeMethod,
                 subscription.CoalescingKey,
-                subscription.OneShotBehavior)
+                subscription.OneShotBehavior,
+                subscription.LogsAliasKey)
         {
         }
 
@@ -2422,7 +2593,8 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 pending.NotificationMethod,
                 pending.UnsubscribeMethod,
                 pending.CoalescingKey,
-                pending.OneShotBehavior)
+                pending.OneShotBehavior,
+                pending.LogsAliasKey)
         {
         }
 
@@ -2431,11 +2603,13 @@ public sealed class SolanaWsClient : IAsyncDisposable
             string notificationMethod,
             string unsubscribeMethod,
             string coalescingKey,
-            OneShotBehavior oneShotBehavior)
+            OneShotBehavior oneShotBehavior,
+            string? logsAliasKey)
         {
             _subscribeMethod = subscribeMethod;
             _unsubscribeMethod = unsubscribeMethod;
             _oneShotBehavior = oneShotBehavior;
+            _logsAliasKey = logsAliasKey;
             NotificationMethod = notificationMethod;
             CoalescingKey = coalescingKey;
         }
@@ -2456,7 +2630,8 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 candidate.SubscribeMethod,
                 candidate.NotificationMethod,
                 candidate.UnsubscribeMethod,
-                candidate.OneShotBehavior);
+                candidate.OneShotBehavior,
+                candidate.LogsAliasKey);
 
         public bool CanRoute(PendingSubscribe candidate)
             => CanRoute(
@@ -2464,7 +2639,8 @@ public sealed class SolanaWsClient : IAsyncDisposable
                 candidate.SubscribeMethod,
                 candidate.NotificationMethod,
                 candidate.UnsubscribeMethod,
-                candidate.OneShotBehavior);
+                candidate.OneShotBehavior,
+                candidate.LogsAliasKey);
 
         public bool ShouldTerminateAfter(JsonElement notification) => _oneShotBehavior switch
         {
@@ -2481,8 +2657,12 @@ public sealed class SolanaWsClient : IAsyncDisposable
             string subscribeMethod,
             string notificationMethod,
             string unsubscribeMethod,
-            OneShotBehavior oneShotBehavior)
-            => string.Equals(CoalescingKey, coalescingKey, StringComparison.Ordinal) &&
+            OneShotBehavior oneShotBehavior,
+            string? logsAliasKey)
+            // Agave 4.5.0 aliases these filters. This check is used for an ACK's shared server ID;
+            // pre-send coalescing retains the distinct keys so older nodes get separate requests.
+            => (string.Equals(CoalescingKey, coalescingKey, StringComparison.Ordinal) ||
+                (_logsAliasKey is not null && string.Equals(_logsAliasKey, logsAliasKey, StringComparison.Ordinal))) &&
                string.Equals(_subscribeMethod, subscribeMethod, StringComparison.Ordinal) &&
                string.Equals(NotificationMethod, notificationMethod, StringComparison.Ordinal) &&
                string.Equals(_unsubscribeMethod, unsubscribeMethod, StringComparison.Ordinal) &&
@@ -2506,9 +2686,13 @@ public sealed class SolanaWsClient : IAsyncDisposable
 
         public string CoalescingKey { get; } = subscription.CoalescingKey;
 
+        public string? LogsAliasKey { get; } = subscription.LogsAliasKey;
+
         public OneShotBehavior OneShotBehavior { get; } = subscription.OneShotBehavior;
 
         public HashSet<Subscription> Subscriptions { get; } = [subscription];
+
+        public TaskCompletionSource Resolved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource<ulong> Acked { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2531,6 +2715,7 @@ public sealed class SolanaWsClient : IAsyncDisposable
         private readonly CancellationTokenSource _closed = new();
         private readonly Func<IWebSocketConnection, Task> _disposeConnection;
         private readonly Lazy<Task> _dispose;
+        private Exception? _failure;
 
         public ConnectionEpoch(
             long generation,
@@ -2548,6 +2733,10 @@ public sealed class SolanaWsClient : IAsyncDisposable
         public IWebSocketConnection Connection { get; }
 
         public CancellationToken Token => _closed.Token;
+
+        public Exception? Failure => Volatile.Read(ref _failure);
+
+        public void Fail(Exception exception) => Interlocked.CompareExchange(ref _failure, exception, null);
 
         public Task CancelAsync() => _closed.CancelAsync();
 
@@ -2607,6 +2796,8 @@ public sealed class SolanaWsClient : IAsyncDisposable
             : throw new ArgumentException("A subscription method must end with 'Subscribe'.", nameof(subscribeMethod));
 
         public string CoalescingKey { get; } = CreateCoalescingKey(subscribeMethod, parameters);
+
+        public string? LogsAliasKey { get; } = CreateLogsAliasKey(subscribeMethod, parameters);
 
         public ISubscriptionSink Sink { get; } = sink;
 

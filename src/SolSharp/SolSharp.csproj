@@ -6,9 +6,20 @@
     <PackageId>SolSharp</PackageId>
     <IsPackable>true</IsPackable>
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>4.0.1</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>4.0.2</PackageValidationBaselineVersion>
     <Description>A contract-driven, Native AOT-ready .NET 10 SDK for Solana — independently implemented from pinned Anza Solana SDK, Agave, and SPL source contracts. Source-generated JSON with no reflection; typed RPC and multiplexed WebSocket streaming; Ed25519 and BLS12-381 keys/signatures; program instructions and bounded state decoding; and exact legacy/v0/V1 transaction wire formats verified against Rust-compatible vectors. Ships as one package bundling the Core, Wallet, Rpc, and Programs functional assemblies plus a minimal packaging facade.</Description>
-    <PackageReleaseNotes>4.0.2 — maintenance release updating coverlet.collector to 10.1.1 and the pinned GitHub Actions for CodeQL to 4.39.5, OpenSSF Scorecard to 2.6.0, and dependency review to 5.0.1. The unit-test dependency locks are synchronized, and package API validation uses 4.0.1 as its baseline. Full details: https://github.com/jecacs/SolSharp/blob/v4.0.2/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>SolSharp 5.0.0 for .NET 10
+
+We recommend upgrading from 4.x to 5.0.0 after reviewing the migration guide.
+
+Indexers can decode V1 messages with more than 64 addresses and read the block-reward share of a staking payout. Wallets avoid silently deriving a different key when Unicode normalization is unavailable. Send-and-confirm validates arguments before submission. HTTP timeouts cover stalled response bodies, and WebSocket readers stay independent when another subscription falls behind.
+
+New APIs include Agave 4.5 validator ranks, compiled simulation instructions, account subscription slices, block-height-aware confirmation, 14 typed Token-2022 state readers, local fee and sizing calculations, and compact Stake instructions.
+
+Before upgrading, rebuild callers that use MessageV1.MaxAccounts (now 255 on the wire), configure the target cluster limits separately, and remove unsupported loader options closeBuffer: false and tombstone: true. For non-ASCII mnemonic imports, enable Unicode normalization or use explicit historical raw recovery only after checking the original derivation method.
+
+Migration guide: https://github.com/jecacs/SolSharp/blob/v5.0.0/docs/USAGE.md#upgrading-from-4x
+Full release notes: https://github.com/jecacs/SolSharp/releases/tag/v5.0.0</PackageReleaseNotes>
     <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);BundleProjectReferences</TargetsForTfmSpecificBuildOutput>
   </PropertyGroup>
 
@@ -24,8 +35,8 @@
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0"/>
     <PackageReference Include="Nethermind.Crypto.Bls" Version="1.1.0" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.15" />
-    <PackageReference Include="Microsoft.Extensions.Http.Resilience" Version="10.11.0" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.Http.Resilience" Version="10.11.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
   </ItemGroup>
 
   <Target Name="BundleProjectReferences" DependsOnTargets="ResolveReferences">

@@ -3,6 +3,10 @@
 A task-oriented tour of SolSharp with copy-pasteable C# examples. For the high-level overview and design
 notes see the [README](../README.md); for conventions and architecture see [AGENTS.md](../AGENTS.md).
 
+This guide describes **SolSharp 5.0.0**. Start with [Upgrading from 4.x](#upgrading-from-4x) when
+moving an existing application from the 4.0.2 release baseline. Node and program support are separate
+from SDK availability; see [Node compatibility](#node-compatibility) before using a newer contract.
+
 Every snippet targets **.NET 10** and uses the single `SolSharp` NuGet package, which bundles four
 functional assemblies plus a minimal packaging facade — the namespaces `SolSharp.Core.*`, `SolSharp.Rpc`,
 `SolSharp.Wallet`, and `SolSharp.Programs`.
@@ -21,11 +25,17 @@ using SolSharp.Rpc.Streaming;
 using SolSharp.Wallet;
 ```
 
+Each recipe uses application-supplied addresses, amounts, keys, or previously fetched data. Replace
+placeholder values such as `"…"` and keep secrets outside source control. The blocks are independent
+examples; choose the relevant recipe rather than concatenating the entire guide into one program.
+
 ## Contents
 
 - [Installation](#installation)
 - [Creating a client](#creating-a-client)
+- [Upgrading from 4.x](#upgrading-from-4x)
 - [Upgrading from 3.x](#upgrading-from-3x)
+- [Node compatibility](#node-compatibility)
 - [Keys and wallets](#keys-and-wallets)
 - [Signed off-chain messages](#signed-off-chain-messages)
 - [SOL and lamports](#sol-and-lamports)
@@ -123,6 +133,50 @@ await ws.ConnectAsync(new Uri("wss://api.mainnet-beta.solana.com"));
 > The examples below assume an injected/resolved `SolanaRpcClient rpc` and, where relevant, a connected
 > `SolanaWsClient ws`.
 
+## Upgrading from 4.x
+
+SolSharp 5.0.0 continues to target .NET 10. Transaction and block reads still advertise
+`maxSupportedTransactionVersion: 1` by default. Review these changes before rebuilding and signing:
+
+- **V1 limits.** `MessageV1.MaxAccounts` changes from **64 to 255**, matching the one-byte wire count.
+  Recompile consumers because C# constants are inlined. Wire validation and building alone do not
+  establish cluster admission. Opt into `SetV1AdmissionOptions` before building, or call
+  `MessageV1.ValidateForSubmission` / `Transaction.ValidateV1ForSubmission`. Supply
+  `TransactionAdmissionOptionsV1` from known target-cluster feature settings: 64 accounts by default,
+  96 with its feature active, or 128 with both account-limit features active. The 128-account feature
+  is a development contract. All submission checks retain the 4,096-byte ceiling including every
+  required signature slot; 128 inline keys cannot fit that budget. See the [V1 recipe](#simd-0385-v1-transactions).
+- **Loader V3 bytes and flags.** Existing method signatures remain, but `closeBuffer: false` on
+  deploy/upgrade and `tombstone: true` on close now throw `ArgumentException`. The canonical
+  loader-v3-interface 9.0.0 payload has no trailing flag: deploy is the four-byte discriminator
+  `02 00 00 00` plus an eight-byte little-endian maximum program length (**12 bytes**); upgrade is
+  `03 00 00 00` and close is `05 00 00 00` (**4 bytes** each). Previously these builders appended
+  one flag byte. Check the target loader, update stored byte expectations, and rebuild and resign
+  affected transactions. Plan buffer lifetime around its mandatory drain behavior; see
+  [native programs](#native-programs-and-account-state).
+- **Vote account metas.** `VoteProgram.DepositDelegatorRewards` now emits, in order, the writable vote
+  account, writable source signer, and read-only System Program. Rebuild and resign affected
+  transactions; Agave 4.5.0 still rejects this operation at runtime, so the corrected layout does not
+  establish availability on a cluster.
+- **Mnemonic recovery.** Standard BIP-39 imports still require NFKD. They now throw
+  `PlatformNotSupportedException` for non-ASCII mnemonic or passphrase input when normalization is
+  unavailable, including invariant globalization; ASCII imports continue to work. Enable runtime
+  globalization for standard Unicode imports. Only for a wallet originally derived from raw UTF-8,
+  explicitly use the `WithoutNormalization` methods with the original phrase, passphrase, whitespace,
+  and path. Verify the recovered public key against a trusted existing address before use; never
+  fall back automatically. Both policies reject malformed UTF-16. See [wallet recovery](#keys-and-wallets).
+- **Confirmation and deadlines.** Both HTTP send-and-confirm methods reject invalid commitment or
+  timeout values before sending; a pre-cancelled call sends nothing. Status responses must contain
+  exactly one entry per requested signature, using null for an unknown signature; malformed counts
+  throw `System.Text.Json.JsonException`. Keep the original signature when a send times out or is
+  cancelled, and check its outcome before another transfer. The new block-height helpers distinguish
+  observed expiry from timeout, cancellation, on-chain failure, and unavailable history; use the
+  exact signed blockhash's last valid height. See [confirmation](#confirming-a-transaction).
+  HTTP client and total resilience deadlines now cover response-body reads, and WebSocket
+  subscription deadlines cover queueing, sending, and acknowledgement. These deadlines remain
+  separate from the confirmation wait; see [HTTP configuration](#rate-limits-custom-endpoints-and-headers)
+  and [WebSocket subscriptions](#websocket-subscriptions).
+
 ## Upgrading from 3.x
 
 SolSharp 4.0 changes the transaction versions accepted by default:
@@ -169,6 +223,27 @@ The new transaction/status freshness options are optional and require node suppo
 [transaction history and block reads](#walking-an-addresss-history-or-a-whole-block) for `MinContextSlot`
 and `GetSignatureStatusesWithOptionsAsync` examples. Building and sending V1 remains explicit through
 `BuildV1`; the [V1 guide](#simd-0385-v1-transactions) explains its resource limits and cluster support.
+
+## Node compatibility
+
+The original parity pins and the newer contracts covered by SolSharp 5.0.0 are listed in
+[RUST_PARITY.md](RUST_PARITY.md). Examples describe client request/response behavior, not proof
+that a provider enables a method or a program accepts an instruction.
+
+Agave 4.5.0 deprecates six scan RPCs: `getProgramAccounts`, `getLargestAccounts`, `getSupply`,
+`getTokenLargestAccounts`, `getTokenAccountsByOwner`, and `getTokenAccountsByDelegate`. The audited
+Agave 5.0 development snapshot removes them. Their SolSharp methods, including options/context
+variants, remain available for older endpoints; choose a provider supporting the required calls and
+handle an unsupported-method `RpcException`. An SDK method cannot replace a server-side index.
+
+`getVatActiveSetRankMap`, vote-account leader-schedule keys, compiled simulation inner instructions,
+and WebSocket data slices require a supporting node. Older nodes may ignore new configuration fields;
+a successful request alone does not establish that the node applied them. `voteSubscribe` and the
+`allWithVotes` logs alias have separate [version caveats](#websocket-subscriptions).
+
+Optimized ATA instructions require the deployed p-ATA implementation; compact Stake lists require a
+compatible Stake processor. Vote V5 and the 128-account V1 feature are development contracts. None of
+these examples assumes their activation on a particular cluster.
 
 ## Keys and wallets
 
@@ -242,7 +317,7 @@ Import a wallet from a BIP-39 mnemonic. Two schemes exist in the wild — pick t
 uses:
 
 ```csharp
-// solana-keygen style (no derivation path):
+// First 32 bytes of the normalized BIP-39 seed, without a derivation path:
 using var cli = Keypair.FromMnemonic("abandon abandon … about");
 
 // Phantom / Solflare style (SLIP-0010, m/44'/501'/account'/0'):
@@ -252,7 +327,43 @@ using var account1 = Keypair.FromMnemonicAtPath("abandon abandon … about", "m/
 
 The building blocks are public too: `Bip39.ToSeed(mnemonic, passphrase)` and
 `Slip10.DeriveEd25519(seed, path)`. SLIP-0010 path segments use canonical ASCII digits followed by
-`'`; signs, whitespace, and non-hardened segments are rejected.
+`'`; signs, whitespace, embedded NULs and non-hardened segments are rejected.
+
+**Standard and historical wallet recovery.** Standard imports require NFKD
+normalization for the mnemonic and passphrase. If either contains non-ASCII characters and the
+runtime cannot normalize them, the standard methods throw `PlatformNotSupportedException` before
+deriving a key. This includes apps built with `InvariantGlobalization=true`. ASCII inputs still work.
+Enable globalization in the consuming app and provide the platform's globalization data to use
+standard Unicode imports. Rebuild a native app after changing its globalization settings.
+
+Both import modes reject malformed UTF-16. A wallet created with an older SolSharp version in
+invariant mode may have used the original UTF-8 bytes even through the standard methods.
+Do not automatically fall back to raw recovery after an error.
+Only when the original wallet used unnormalized UTF-8 bytes, select
+`FromMnemonicWithoutNormalization` or `FromMnemonicAtPathWithoutNormalization` explicitly. Preserve
+the original phrase, passphrase, whitespace, and derivation path; normalization can select a different
+key. Confirm the recovered public key against a trusted existing address before using it:
+
+```csharp
+static PublicKey RecoverHistoricalWallet(
+    string originalMnemonic,
+    string originalPassphrase,
+    string originalPath,
+    PublicKey expectedPublicKey)
+{
+    using var recovered = Keypair.FromMnemonicAtPathWithoutNormalization(
+        originalMnemonic, originalPath, originalPassphrase);
+    if (recovered.PublicKey != expectedPublicKey)
+        throw new InvalidOperationException("Recovered key does not match the expected wallet.");
+
+    return recovered.PublicKey;
+}
+```
+
+For a historical wallet without path derivation, call
+`Keypair.FromMnemonicWithoutNormalization(originalMnemonic, originalPassphrase)` instead.
+`Bip39.ToSeedWithoutNormalization` exposes the corresponding 64-byte seed; clear that byte array
+after use just as with `Bip39.ToSeed`. Recovery never silently tries both policies.
 
 Sign and verify with either the compatibility byte-array API or the typed 64-byte `Signature` value:
 
@@ -269,6 +380,30 @@ Verification uses Bouncy Castle plus an additional small-order signature-point r
 for ordinary signatures but is not a consensus-acceptance predicate for pathological point encodings; the
 exact pinned `verify_dalek` difference is recorded in `docs/RUST_PARITY.md`. `Signature.Parse` / `TryParse`
 use the base58 form returned by Solana RPC, while `ToBytes` and `CopyTo` expose its exact 64 bytes.
+
+**Verify several independent messages.** `Signature.VerifyAll` applies the same Wallet
+verification policy to each tuple, in order, and stops at the first rejection. An empty span succeeds.
+It is an individual-verification convenience, with no native cryptographic batch acceleration and no
+SIMD-0376 verification mode:
+
+```csharp
+using var firstSigner = Keypair.Generate();
+using var secondSigner = Keypair.Generate();
+byte[] firstMessage = "approve account A"u8.ToArray();
+byte[] secondMessage = "approve account B"u8.ToArray();
+
+(Signature Signature, PublicKey PublicKey, ReadOnlyMemory<byte> Message)[] checks =
+[
+    (firstSigner.SignSignature(firstMessage), firstSigner.PublicKey, firstMessage),
+    (secondSigner.SignSignature(secondMessage), secondSigner.PublicKey, secondMessage)
+];
+
+bool allValid = Signature.VerifyAll(checks);
+Console.WriteLine(allValid);
+```
+
+Keep the message buffers unchanged during the call. For transaction signer slots, continue using
+`Transaction.VerifySignatures` or `VerifySignaturesWithResults`.
 
 Current Vote v2/v4 contracts use the pinned minimal-public-key-size BLS12-381 proof-of-possession
 scheme. Derive the BLS key from high-entropy input key material (or from an existing signer), bind its
@@ -499,7 +634,7 @@ var accounts = await rpc.GetProgramAccountsAsync(
         ]
     });
 
-// Preserve the response context and ask the node to return deterministic balance ordering:
+// Preserve the response context and ask the node to order results by public key:
 var contextualAccounts = await rpc.GetProgramAccountsWithContextAsync(
     programId,
     new GetProgramAccountsOptions
@@ -604,19 +739,129 @@ using SolSharp.Rpc.Models.Token2022;
 
 var info = await rpc.GetAccountInfoAsync(mintAddress)
     ?? throw new InvalidOperationException("mint not found");
+if (info.Owner != PublicKey.Parse(SolanaProgramIds.Token2022Program) || info.Executable)
+    throw new InvalidOperationException("Expected a Token-2022 mint account.");
 
-var mint = Mint.Decode(info.Data);                        // the base 82-byte state
-var extensions = TokenExtensionSet.DecodeMint(info.Data); // the TLV extension section
+var mint = Mint.Decode(info.Data)
+    ?? throw new FormatException("Malformed mint state.");
+var extensions = TokenExtensionSet.DecodeMint(info.Data)
+    ?? throw new FormatException("Malformed mint extension section.");
 
-if (extensions?.GetTransferFeeConfig() is { } fee)
+if (extensions.GetTransferFeeConfig() is { } fee)
     Console.WriteLine($"transfer fee: {fee.GetEpochFee(currentEpoch).BasisPoints} bps");
 
-var symbol = extensions?.GetTokenMetadata()?.Symbol;      // in-mint metadata, when present
+var symbol = extensions.GetTokenMetadata()?.Symbol;      // in-mint metadata, when present
 ```
 
-Typed getters cover the common extensions — transfer-fee config and withheld amounts, metadata pointer and
-in-mint `TokenMetadata`, permanent delegate, mint close authority, default account state, memo-transfer
-requirement. Every other TLV entry stays available raw via `Extensions` and `Find(type)`.
+`DecodeAccount` handles a token account's extension section alongside `TokenAccount.Decode`. A null
+container means invalid layout. Typed getters are nullable: absence and a malformed value can both
+produce null, so a getter is not an account-ownership or complete semantic-validity check. The raw
+`Extensions` list and `Find(ExtensionType)` remain available, including unrecognized tags.
+
+**Complete fixed extension views.** In addition to the existing fee, authority, default
+state, memo, and metadata getters, SolSharp exposes:
+
+| State | Typed getters on `TokenExtensionSet` |
+| --- | --- |
+| Interest and UI scaling | `GetInterestBearingConfig`, `GetScaledUiAmountConfig` |
+| CPI guard and hooks | `GetCpiGuard`, `GetTransferHook`, `GetTransferHookAccount` |
+| Group pointers | `GetGroupPointer`, `GetGroupMemberPointer` |
+| Pause and burn controls | `GetPausableConfig`, `GetPermissionedBurnConfig` |
+| Confidential mint/account/fees | `GetConfidentialTransferMint`, `GetConfidentialTransferAccount`, `GetConfidentialTransferFeeConfig`, `GetConfidentialTransferFeeAmount`, `GetConfidentialMintBurn` |
+
+For example, inspect policies without interpreting confidential ciphertexts:
+
+```csharp
+using SolSharp.Rpc.Models.Token2022;
+
+var tokenInfo = await rpc.GetAccountInfoAsync(someTokenAccount)
+    ?? throw new InvalidOperationException("token account not found");
+if (tokenInfo.Owner != PublicKey.Parse(SolanaProgramIds.Token2022Program) || tokenInfo.Executable)
+    throw new InvalidOperationException("Expected a Token-2022 token account.");
+var accountExtensions = TokenExtensionSet.DecodeAccount(tokenInfo.Data)
+    ?? throw new FormatException("Malformed token-account extension section.");
+
+Console.WriteLine($"hook program: {extensions.GetTransferHook()?.ProgramId}");
+Console.WriteLine($"paused: {extensions.GetPausableConfig()?.Paused}");
+Console.WriteLine($"CPI guard: {accountExtensions.GetCpiGuard()?.LockCpi}");
+if (accountExtensions.GetConfidentialTransferAccount() is { } confidential)
+    Console.WriteLine($"approved={confidential.Approved}, pending credits={confidential.PendingBalanceCreditCounter}");
+```
+
+Encryption keys and ciphertexts in these views are opaque POD bytes. Decoding them does not verify a
+proof, decrypt a balance, or establish that a mint/account configuration is executable. Token group and
+member values also have the existing `TokenGroupState.Decode` and `TokenGroupMemberState.Decode`
+Programs decoders; zero-length marker extensions can be tested with `Has`.
+
+**Account sizing.** Calculate fixed extension allocations locally, or infer required
+account extensions from complete initialized mint bytes:
+
+```csharp
+int mintSize = Token2022Program.CalculateMintSize(
+    [Token2022ExtensionType.TransferFeeConfig, Token2022ExtensionType.MetadataPointer]);
+int explicitAccountSize = Token2022Program.CalculateTokenAccountSize(
+    [Token2022ExtensionType.ImmutableOwner, Token2022ExtensionType.TransferFeeAmount]);
+int requiredAccountSize = Token2022Program.CalculateTokenAccountSize(
+    info.Data, [Token2022ExtensionType.ImmutableOwner]);
+int feeValueSize = Token2022Program.GetExtensionDataLength(Token2022ExtensionType.TransferFeeConfig);
+Console.WriteLine($"mint={mintSize}, explicit account={explicitAccountSize}, required account={requiredAccountSize}, fee value={feeValueSize}");
+```
+
+The helpers deduplicate types and include padding, the account-type byte, and TLV headers. Explicit
+type lists reject a mint/account type mismatch; fixed mint sizing rejects variable-length
+`TokenMetadata`. The mint-byte overload follows the upstream TLV type walk to infer required account
+extensions; it does not validate every mint extension's value. Include any extra account extensions,
+such as ATA `ImmutableOwner`, before using a size hint or funding rent.
+
+**Local fee and display calculations.** Select the schedule for the transfer epoch,
+then calculate the charged fee, received amount, or smallest gross amount for a required net amount:
+
+```csharp
+var feeConfig = extensions.GetTransferFeeConfig()
+    ?? throw new InvalidOperationException("Mint has no usable transfer-fee configuration.");
+ulong epoch = (await rpc.GetEpochInfoAsync()).Epoch;
+var schedule = feeConfig.GetEpochFee(epoch);
+ulong gross = 1_000_000;
+ulong feeAmount = schedule.CalculateFee(gross)
+    ?? throw new OverflowException("Fee cannot be represented.");
+ulong net = schedule.CalculatePostFeeAmount(gross)
+    ?? throw new OverflowException("Net amount cannot be represented.");
+ulong grossForNet = schedule.CalculatePreFeeAmount(net)
+    ?? throw new OverflowException("Required gross amount cannot be represented.");
+ulong inverseFee = feeConfig.CalculateInverseEpochFee(epoch, net)
+    ?? throw new OverflowException("Inverse fee cannot be represented.");
+Console.WriteLine($"gross={gross}, fee={feeAmount}, net={net}, minimum gross={grossForNet}, inverse fee={inverseFee}");
+```
+
+`TransferFeeConfig.CalculateEpochFee(epoch, gross)` is the direct schedule-selecting equivalent.
+Fees round up in raw token units and respect the configured cap; inverse calculations can return null
+on invalid rates or overflow. Rounding can make the smallest suitable gross amount differ from the
+original gross amount. Recheck the epoch and configuration before constructing a checked transfer.
+
+Interest-bearing and scaled-UI mints expose their own conversion rules. Pass the mint's decimals and
+an explicit Unix timestamp, preferably from the same chain observation used by the application:
+
+```csharp
+ulong rawAmount = 1_000_000;
+long timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+if (extensions.GetInterestBearingConfig() is { } interest)
+{
+    string? display = interest.AmountToUiAmount(rawAmount, mint.Decimals, timestamp);
+    if (display is not null && interest.TryUiAmountToAmount(display, mint.Decimals, timestamp, out var recovered))
+        Console.WriteLine($"interest display={display}, recovered={recovered}, average rate={interest.TimeWeightedAverageRate(timestamp)}");
+}
+if (extensions.GetScaledUiAmountConfig() is { } scaled)
+{
+    string display = scaled.AmountToUiAmount(rawAmount, mint.Decimals, timestamp);
+    if (scaled.TryUiAmountToAmount(display, mint.Decimals, timestamp, out var recovered))
+        Console.WriteLine($"scaled display={display}, recovered={recovered}");
+}
+```
+
+These are upstream floating-point display conversions, not exact balance accounting: interest parsing
+rounds to the nearest raw unit, while scaled-UI parsing truncates. A formatted display value need not
+round-trip to the original raw amount. Check nullable/`Try` results and preserve integer base units for
+transaction amounts.
 
 ## Sending your first transaction
 
@@ -706,6 +951,28 @@ default so a blockhash fetched with `GetLatestBlockhashAsync` is visible to it. 
 the result also preserves replacement blockhashes, pre/post SOL and token balances, loaded addresses,
 program return data, and cost details.
 
+**Compiled CPI instructions.** On supporting nodes, request `Json` to retain numeric
+program/account indexes instead of parsed instructions:
+
+```csharp
+var compiledSimulation = await rpc.SimulateTransactionAsync(
+    tx.Serialize(),
+    new SimulateTransactionOptions
+    {
+        InnerInstructions = true,
+        InnerInstructionsEncoding = RpcTransactionEncoding.Json
+    });
+foreach (var group in compiledSimulation.CompiledInnerInstructions ?? [])
+    foreach (var instruction in group.Instructions)
+        Console.WriteLine($"outer={group.Index}, program index={instruction.ProgramIdIndex}, accounts={string.Join(",", instruction.Accounts)}, data={instruction.Data}");
+```
+
+`InnerInstructionsEncoding = null` keeps the node's `jsonParsed` default; explicit `JsonParsed` selects
+that shape. Parsed results remain in `InnerInstructions`, compiled results in
+`CompiledInnerInstructions`; a missing result remains null. Only `Json` and `JsonParsed` are valid
+explicit choices, even when `InnerInstructions` is false. Both forms preserve CPI stack heights when
+reported, and compiled instruction data stays base58 encoded.
+
 ## Priority fees (compute budget)
 
 `ComputeBudgetProgram.SetPriorityFee` returns the unit-limit and unit-price instructions together; add them
@@ -721,11 +988,11 @@ var tx = new TransactionBuilder()
     .Build(payer);
 ```
 
-Or set the two knobs individually:
+Or construct the two instructions individually and add them to your builder:
 
 ```csharp
-.AddInstruction(ComputeBudgetProgram.SetComputeUnitLimit(200_000))
-.AddInstruction(ComputeBudgetProgram.SetComputeUnitPrice(50_000)) // micro-lamports per CU
+Instruction unitLimit = ComputeBudgetProgram.SetComputeUnitLimit(200_000);
+Instruction unitPrice = ComputeBudgetProgram.SetComputeUnitPrice(50_000); // micro-lamports per CU
 ```
 
 Two more compute-budget knobs exist: `RequestHeapFrame(bytes)` requests a larger transaction heap (a
@@ -739,8 +1006,13 @@ your transaction locks — and check the base fee of a compiled message:
 var fees = await rpc.GetRecentPrioritizationFeesAsync([payer.PublicKey, recipient]);
 var suggested = fees.Max(f => f.Fee);       // micro-lamports per CU; take a max/percentile over ~150 slots
 
-var baseFee = await rpc.GetFeeForMessageAsync(tx.Message.Serialize());  // lamports, null for an unknown blockhash
+var baseFee = await rpc.GetFeeForMessageAsync(tx.Message.Serialize());  // lamports, or null when unavailable
+bool blockhashIsValid = await rpc.IsBlockhashValidAsync(blockhash);
 ```
+
+Agave 4.5.0 can return a fee even when the message's blockhash has expired. A non-null fee is not a
+lifetime check: use `IsBlockhashValidAsync`, or retain `LastValidBlockHeight` and use
+[expiry-aware confirmation](#confirming-a-transaction), before treating the transaction as submit-ready.
 
 To price a transaction **before** signing it, compile just the message — `BuildMessage` / `BuildMessageV0`
 skip the signers (set the fee payer explicitly):
@@ -836,6 +1108,53 @@ var ata = AssociatedTokenAccount.GetAddress(owner, mint, token2022);  // matchin
 `AssociatedTokenAccount.RecoverNested` moves tokens out of an accidentally nested ATA and closes the
 nested account using the canonical owner/mint derivation; its owner mint must itself be the wallet's ATA.
 
+**Optimized ATA forms.** `CreateWithArgs` supplies a derived bump and optional allocation
+hint. The deployed ATA program must implement the optimized tag-3 interface: the legacy ATA processor
+rejects it. The size hint does not replace checking the mint's required account extensions:
+
+```csharp
+int allocation = Token2022Program.CalculateTokenAccountSize(
+    info.Data, [Token2022ExtensionType.ImmutableOwner]); // complete initialized Token-2022 mint bytes
+Instruction createOptimized = AssociatedTokenAccount.CreateWithArgs(
+    payer.PublicKey,
+    recipient,
+    mint,
+    AssociatedTokenAccountCreateMode.Idempotent,
+    accountLength: checked((uint)allocation),
+    includeRentSysvar: true,
+    tokenProgram: token2022);
+Console.WriteLine(AssociatedTokenAccount.DecodeInstructionData(createOptimized.Data));
+```
+
+Use `Always` to fail when the ATA already exists. The default length hint is zero; classic Token
+ignores the hint. The builder includes the optional rent sysvar by default. Check the target program
+and runtime allocation limits before sending; ordinary `Create`/`CreateIdempotent` remain available.
+For Token-2022 `Always`, a nonzero hint below 170 bytes or equal to the 355-byte multisig allocation
+is rejected. `Idempotent` can succeed for an existing valid ATA regardless of its size hint; creating
+a new account still requires a valid allocation.
+
+Optimized recovery can select different token programs for the outer and nested mints and can carry
+multisig signer accounts:
+
+```csharp
+var classicToken = PublicKey.Parse(SolanaProgramIds.TokenProgram);
+Instruction recoverMixed = AssociatedTokenAccount.RecoverNestedWithTokenPrograms(
+    payer.PublicKey, ownerMint, nestedMint, classicToken, token2022);
+Instruction recoverMultisig = AssociatedTokenAccount.RecoverNestedWithTokenProgramsAndSigners(
+    multisigAccount,
+    ownerMint,
+    nestedMint,
+    classicToken,
+    token2022,
+    [memberA.PublicKey, memberB.PublicKey]);
+```
+
+`RecoverNestedWithSigners` is the same-program multisig convenience. An empty signer list makes the
+wallet itself a signer; a nonempty list marks the wallet nonsigning and appends the provided signer
+metas in order, with at most eleven supplied signers. Supply those signers when building the
+transaction. Mixed-program and multisig forms also require a deployed ATA processor supporting
+those layouts.
+
 ## Advanced Token-2022 interfaces
 
 The pinned Token-2022 client contracts include extension allocation/initialization, transfer fees,
@@ -872,8 +1191,30 @@ Instruction pointAtMetadata = Token2022Program.InitializeMetadataPointer(
 ```
 
 Extension initializers for a new mint must be placed before the base `TokenProgram.InitializeMint`
-instruction; `Reallocate` is for extending an existing token account and requires its payer and owner
-signatures.
+instruction when required by that extension's processor. In particular, initialize the metadata pointer
+before the mint, then initialize the variable-length token metadata after the base mint is initialized.
+`Reallocate` is for extending an existing token account and requires its payer and owner signatures.
+
+**Strict extension instruction decoding.** Decode the complete instruction bytes, including
+both tags, to obtain typed fields for the fifteen extension families:
+
+```csharp
+TokenExtensionInstructionData decodedExtension = Token2022Program.DecodeExtensionInstructionData(
+    configureTransferFees.Data)
+    ?? throw new FormatException("Unsupported or noncanonical extension instruction.");
+if (decodedExtension is TokenTransferFeeInstructionData decodedFee)
+    Console.WriteLine($"{decodedFee.Name}: {decodedFee.TransferFeeBasisPoints} bps, cap={decodedFee.MaximumFee}");
+
+var compatibleProjection = TokenProgram.DecodeInstructionData(configureTransferFees.Data);
+Console.WriteLine(compatibleProjection?.ExtensionData?.Name);
+```
+
+The explicit decoder requires exact canonical lengths, recognized outer/inner tags, canonical booleans,
+and valid state enum values; unsupported or malformed data returns null. The existing top-level decoder
+keeps its compatibility behavior, with a nullable typed `ExtensionData` projection. Typed results cover
+transfer fees, confidential transfer/fees/mint-burn, default state, memo/CPI toggles, interest, hooks and
+pointers, scaled UI amounts, pausing, and permissioned burn. Ciphertexts, keys, and floating-point POD
+fields are decoded without proof verification or runtime-validity guarantees.
 
 ```csharp
 using SolSharp.Programs;
@@ -1070,6 +1411,27 @@ var tx = new TransactionBuilder()
     .Build(payer, stakeAccount);
 ```
 
+**Compact Stake account lists.** `StakeProgramCompact` implements stake-interface 5.1.1's
+shorter lists. For a supporting deployed Stake processor, opt in explicitly:
+
+```csharp
+Instruction delegateCompact = StakeProgramCompact.DelegateStake(
+    stakeAccount.PublicKey, payer.PublicKey, voteAccount);
+Instruction[] createCompact = StakeProgramCompact.CreateAccountAndDelegateStake(
+    payer.PublicKey,
+    stakeAccount.PublicKey,
+    voteAccount,
+    authorities,
+    noLockup,
+    stakeLamports);
+```
+
+Use the delegate instruction for an already initialized stake account, or the create composite for a
+new account, not both. The class also exposes compact initialize/checked initialize, seeded creation,
+authorize/checked/seeded authorize, withdraw, deactivate, and merge forms. Add every instruction in a
+returned composite and supply its required signers. `StakeProgram` retains the longer compatible
+lists; compact construction does not discover processor support or change the 200-byte stake state.
+
 Loader helpers likewise preserve every signer and wire step. This creates a Loader V4 account, writes one
 ELF chunk, and constructs the deploy instruction; the caller still chooses funding, chunking, simulation,
 and transaction boundaries:
@@ -1094,7 +1456,33 @@ Instruction deployProgram = LoaderV4Program.Deploy(
 ```
 
 `UpgradeableBpfLoaderProgram` exposes the corresponding buffer, deploy, upgrade, authority, extend, close,
-and ProgramData-PDA operations for Loader V3. `FeatureGateProgram.ActivateWithLamports` and
+and ProgramData-PDA operations for Loader V3.
+
+**Canonical Loader V3 bytes.** Deploy and upgrade now follow loader-v3-interface 9.0.0,
+which always drains the source buffer. The retained `closeBuffer` argument accepts only `true`;
+passing `false` throws `ArgumentException`. Close emits the canonical close discriminator without a
+tombstone byte; the retained `tombstone` argument accepts only `false`.
+
+For an existing Program account and a populated buffer, construct the canonical upgrade:
+
+```csharp
+static Instruction BuildUpgrade(
+    PublicKey program,
+    PublicKey populatedBuffer,
+    PublicKey upgradeAuthority,
+    PublicKey spillRecipient)
+    => UpgradeableBpfLoaderProgram.Upgrade(
+        program, populatedBuffer, upgradeAuthority, spillRecipient);
+
+static Instruction BuildBufferClose(PublicKey buffer, PublicKey recipient, PublicKey authority)
+    => UpgradeableBpfLoaderProgram.CloseBuffer(buffer, recipient, authority);
+```
+
+`DeployWithMaximumProgramLength` and `DeployInstruction` use the same canonical deploy layout.
+Do not rely on the old switch to preserve a buffer after deploy/upgrade; plan funding and buffer
+lifetime around the deployed loader's behavior.
+
+`FeatureGateProgram.ActivateWithLamports` and
 `RevokePendingActivation` mirror the governance-facing feature interface; they do not grant authority to
 activate arbitrary cluster features.
 
@@ -1112,6 +1500,29 @@ byte[] voteBytes = (await rpc.GetAccountInfoAsync(voteAccount))!.Data;
 VoteStateVersions voteState = VoteStateVersions.Parse(voteBytes);
 Console.WriteLine($"{voteState.Version}: {voteState.Votes.Count} tower entries");
 ```
+
+**Development Vote V5.** The 951-byte V5 interface uses discriminator 4 and replaces
+the legacy tower/credit representation. It is decoded separately from `VoteStateVersions.Parse`,
+which continues to return V1.14.11/V3/V4 states:
+
+```csharp
+if (VoteStateV5.IsCorrectSizeAndInitialized(voteBytes))
+{
+    VoteStateV5 v5 = VoteStateV5.Parse(voteBytes);
+    Console.WriteLine($"node={v5.Node}, latest vote={v5.LatestVote}, root={v5.RootSlot}");
+    Console.WriteLine($"pending delegator rewards={v5.PendingDelegatorRewards}, commission={v5.InflationRewardsCommissionBasisPoints} bps");
+    foreach (var accumulated in v5.AccumulatedLamports)
+        Console.WriteLine($"epoch={accumulated.Epoch}, lamports={accumulated.Lamports}");
+}
+```
+
+Recognizing the allocation/discriminator is not full validation; `Parse` also bounds the active
+accumulated-lamport entries. Reserved location/tail bytes and raw commission values are preserved.
+The compressed BLS key is exposed without cryptographic validation. This is vote-interface 10.0.0
+development compatibility, not a claim that stable Agave or a particular cluster stores V5.
+`VoteProgram.DepositDelegatorRewards` includes the newer read-only System Program meta, but stable
+Agave 4.5.0 rejects that instruction regardless of its account list. Legacy vote/tower instructions
+also remain wire helpers whose runtime availability depends on the deployed Vote program.
 
 Current sysvar IDs live in `Sysvars`; their bounded account decoders live in
 `SolSharp.Core.SysvarStates`. Fetch and validate the account owner before parsing its exact layout:
@@ -1132,6 +1543,29 @@ Console.WriteLine($"slot {clock.Slot}, epoch {clock.Epoch}");
 Clock, Rent, EpochSchedule, EpochRewards, LastRestartSlot, SlotHashes, SlotHistory, and StakeHistory
 are decoded without unbounded collection allocations. `SlotHistorySysvarState.Check(slot)` returns
 `Future`, `TooOld`, `Found`, or `NotFound` against the runtime's fixed 1,048,576-slot window.
+
+**Local stake activation.** Fetch and parse StakeHistory, then evaluate an existing
+delegation for an explicit epoch:
+
+```csharp
+var historyAccount = await rpc.GetAccountInfoAsync(PublicKey.Parse(Sysvars.StakeHistory))
+    ?? throw new InvalidOperationException("StakeHistory sysvar is missing.");
+if (historyAccount.Owner != PublicKey.Parse(Sysvars.Owner) || historyAccount.Executable)
+    throw new InvalidOperationException("Invalid StakeHistory owner or executable state.");
+var history = StakeHistorySysvarState.Parse(historyAccount.Data);
+ulong? newRateActivationEpoch = null; // set to the target cluster's verified transition epoch when applicable
+
+if (stake.Stake is { } delegated)
+{
+    StakeHistoryEntry activation = delegated.Delegation.GetActivationStatus(clock.Epoch, history, newRateActivationEpoch);
+    Console.WriteLine($"effective={activation.Effective}, activating={activation.Activating}, deactivating={activation.Deactivating}");
+}
+```
+
+`GetActivationStatus(epoch, history, newRateActivationEpoch)` follows stake-interface 5.1.1's
+warmup/cooldown rules. Pass the target cluster's known epoch for the 25%-to-9% rate transition as the
+third argument; null retains the earlier rate. The helper does not discover that activation epoch.
+Use stake state, history, and epoch observations appropriate to the same cluster and evaluation point.
 
 Precompile helpers can embed one verification payload or reference bytes in another instruction through
 typed offset records. This builds the exact self-contained Ed25519 layout consumed by Agave:
@@ -1249,9 +1683,18 @@ Console.WriteLine(v1.Version); // V1
 
 Do not submit an empty `TransactionConfigV1` by accident: its missing compute-unit and loaded-account-data
 limits mean zero, so it is normally unusable at runtime; only the omitted heap size has a nonzero default
-(32 KiB). Current V1 limits are 64 accounts, 64 instructions, 12 signatures, and a 4096-byte RPC/runtime
-admission limit. The codec deliberately round-trips larger wire payloads like the pinned Rust SDK; the node
-enforces admission.
+(32 KiB).
+
+**Decoding and cluster admission are separate.** `MessageV1.MaxAccounts` now reflects the
+single-byte wire count, 255, instead of the earlier 64-account admission ceiling. Recompile consumers
+that used this inlined constant. The strict codec retains its 12-signature and 64-instruction limits,
+valid heap settings, and unique account keys. `Validate`/serialize/deserialize can accept a message that
+a target cluster will reject; they do not enforce the 4096-byte transaction-size ceiling.
+
+Optional admission checks apply 64 accounts by default, 96 when the stable 96-account feature is active,
+or 128 when both the 96-account and development 128-account features are active. The 4096-byte limit
+includes every required 64-byte signature slot. Thus a wire-encodable count need not fit a submit-ready
+transaction.
 
 The pinned runtime controls V1 through the cluster feature `enable_tx_v1`
 (`SolanaFeatureIds.EnableTransactionV1`). Mainnet activation does not establish support on a private or
@@ -1272,6 +1715,53 @@ bool v1Enabled = featureAccount is not null
     && FeatureAccountState.TryParse(featureAccount.Data, out var feature)
     && feature!.IsActive;
 ```
+
+**Preflight for a known cluster.** Query the feature accounts on the target node and
+supply the observations explicitly:
+
+```csharp
+async Task<bool> IsFeatureActiveAsync(string id)
+{
+    var account = await rpc.GetAccountInfoAsync(PublicKey.Parse(id), commitment: Commitment.Finalized);
+    return account is not null
+        && account.Owner == PublicKey.Parse(SolanaProgramIds.FeatureProgram)
+        && !account.Executable
+        && FeatureAccountState.TryParse(account.Data, out var state)
+        && state!.IsActive;
+}
+
+if (!await IsFeatureActiveAsync(SolanaFeatureIds.EnableTransactionV1))
+    throw new InvalidOperationException("V1 activation is not established on this cluster.");
+
+var admission = new TransactionAdmissionOptionsV1
+{
+    AccountLockLimit96Active = await IsFeatureActiveAsync(SolanaFeatureIds.IncreaseTransactionV1AccountLockLimit96),
+    AccountLockLimit128Active = await IsFeatureActiveAsync(SolanaFeatureIds.IncreaseTransactionV1AccountLockLimit128)
+};
+v1.ValidateV1ForSubmission(admission); // validates the signed message snapshot and required signature slots
+
+var unsignedV1 = new TransactionBuilder()
+    .SetFeePayer(payer.PublicKey)
+    .SetRecentBlockhash(blockhash)
+    .SetV1Config(new TransactionConfigV1
+    {
+        ComputeUnitLimit = 200_000,
+        LoadedAccountsDataSizeLimit = 64 * 1024
+    })
+    .SetV1AdmissionOptions(admission)
+    .AddInstruction(SystemProgram.Transfer(payer.PublicKey, recipient, lamports))
+    .BuildMessageV1();
+unsignedV1.ValidateForSubmission(admission);
+```
+
+The feature IDs are `txv1aq4pp281K9um3tnPgkfX8UqtFT6wcVW3hNezGLL` (V1),
+`28mfE1G1NQXsPZCEFSUe2YdX35v3ZVSKvqZBKQfq7HFp` (96 accounts), and
+`CqijsG1WUeeLRtFNE89UdY7Z1cnhJ4WLgrSS4knP4xSY` (development 128 accounts).
+`SetV1AdmissionOptions` applies to `BuildMessageV1` and `BuildV1`, with rejection before signing.
+Without it, builders enforce the codec rules only. `MessageV1.ValidateForSubmission` checks an
+unsigned message; `Transaction.ValidateV1ForSubmission` checks the captured bytes used for serialization.
+These local checks neither verify signatures, check blockhash lifetime, nor simulate execution.
+Node configuration can override feature-selected limits, and other runtime rules still apply.
 
 ## Decoding a transaction
 
@@ -1368,6 +1858,15 @@ static async Task<IReadOnlyList<AddressLookupTableAccount>> FetchTablesAsync(Sol
 
 `MessageV0.GetAccountKeys(tables)` gives the full resolved account list (static + lookup-loaded), so you can
 map a balance entry's `accountIndex` back to a public key.
+
+**Optional transaction metadata.** Raw and parsed transaction metadata now preserve
+`LoadedAccountsDataSize` when the node supplies it. Older responses retain null:
+
+```csharp
+var transactionDetails = await rpc.GetTransactionAsync(signature);
+var parsedDetails = await rpc.GetParsedTransactionAsync(signature);
+Console.WriteLine($"loaded bytes: raw={transactionDetails?.Meta?.LoadedAccountsDataSize}, parsed={parsedDetails?.Meta?.LoadedAccountsDataSize}");
+```
 
 Default raw and parsed transaction reads, block reads, and block subscriptions advertise
 `maxSupportedTransactionVersion: 1`, so they can read legacy, v0, and V1 transactions. The returned wire
@@ -1572,6 +2071,89 @@ var contextualRewards = await rpc.GetInflationRewardWithOptionsAsync(
     new GetInflationRewardOptions { Epoch = 600, MinContextSlot = lastObservedSlot });
 ```
 
+**Vote-account leader keys and VAT ranks.** A supporting node can key its leader schedule
+by vote account while still filtering the request by validator identity:
+
+```csharp
+var voteKeyedSchedule = await rpc.GetLeaderScheduleWithOptionsAsync(
+    new GetLeaderScheduleOptions
+    {
+        Slot = slot,
+        Identity = validator,
+        KeyByVoteAccount = true,
+        Commitment = Commitment.Finalized
+    });
+if (voteKeyedSchedule is not null)
+    foreach (var (voteAddress, leaderSlots) in voteKeyedSchedule)
+        Console.WriteLine($"{voteAddress}: {leaderSlots.Count} leader slots");
+
+var rankResponse = await rpc.GetVatActiveSetRankMapAsync(
+    slot,
+    new GetVatActiveSetRankMapOptions
+    {
+        Identity = validator,
+        MinContextSlot = lastObservedSlot
+    });
+if (rankResponse.Value is { } rankMap)
+{
+    Console.WriteLine($"finalized context={rankResponse.Context.Slot}, epoch={rankMap.Epoch}, total stake={rankMap.TotalStake}");
+    foreach (var entry in rankMap.Validators)
+        Console.WriteLine($"rank={entry.Rank}, node={entry.NodePublicKey}, vote={entry.VotePublicKey}, stake={entry.Stake}, BLS={entry.BlsPublicKeyCompressed}");
+}
+else
+{
+    Console.WriteLine("Epoch stakes are unavailable.");
+}
+```
+
+`KeyByVoteAccount = null` preserves the old node default of identity keys. VAT queries use the epoch
+containing `slot` and always evaluate finalized state; there is no selectable VAT commitment. The
+context-wrapped value is null when epoch stakes are unavailable, while a non-null map with an empty
+validator list means no identity matched. `TotalStake` always describes the unfiltered map. Compressed
+BLS strings have validated encoding/length, not cryptographic validation. A minimum context slot above
+the node's finalized bank returns an RPC error.
+
+**Split reward reporting.** `InflationReward.Amount` remains the combined reward.
+`BlockRewardAmount` preserves the optional block-revenue component, including an explicit zero:
+
+```csharp
+var epochRewards = await rpc.GetInflationRewardAsync([voteAccount], epoch: 600);
+foreach (var reward in epochRewards)
+{
+    if (reward is null)
+        continue;
+    Console.WriteLine($"total={reward.Amount}, block revenue={reward.BlockRewardAmount?.ToString() ?? "not reported"}");
+    if (reward.BlockRewardAmount is { } blockRevenue && blockRevenue <= reward.Amount)
+        Console.WriteLine($"inflation component={reward.Amount - blockRevenue}");
+}
+```
+
+An omitted or null component means unknown, not zero; availability also depends on activation before
+the rewarded epoch. Typed `Reward` objects accept `BlockRevenueSharing` and `VATDebit` alongside the
+older names, preserving signed lamport debits. Stable nodes normally record bank rewards at block
+level rather than in each transaction's `Meta.Rewards`. The typed block shortcuts request no rewards;
+request the full block JSON when bank rewards are needed:
+
+```csharp
+using System.Text.Json;
+
+var rewardBlock = await rpc.GetBlockWithOptionsAsync(
+    slot,
+    new GetBlockOptions
+    {
+        TransactionDetails = RpcTransactionDetails.Signatures,
+        Rewards = true,
+        Commitment = Commitment.Finalized
+    });
+if (rewardBlock is { } body
+    && body.TryGetProperty("rewards", out var bankRewards)
+    && bankRewards.ValueKind == JsonValueKind.Array)
+{
+    foreach (var reward in bankRewards.EnumerateArray())
+        Console.WriteLine($"{reward.GetProperty("rewardType")}: {reward.GetProperty("lamports")}");
+}
+```
+
 Epoch structure, inflation, and network identity:
 
 ```csharp
@@ -1635,6 +2217,9 @@ All subscriptions share one connection and survive dropped connections (auto-rec
 Slots, roots, slot updates, and votes arrive as `IAsyncEnumerable`; account, program, logs, signature,
 and block subscriptions return a `ChannelReader`.
 
+The consumer loops below are independent examples: select the streams you need and consume them
+concurrently in a service. A long-running slot loop will not fall through into the next example.
+
 ```csharp
 using SolSharp.Core.Constants;
 using SolSharp.Core.Primitives;
@@ -1655,8 +2240,8 @@ var logs = await ws.SubscribeLogsAsync(tokenProgram);
 await foreach (var note in logs.ReadAllAsync())
     Console.WriteLine(note.Value!.Signature);
 
-// The exact upstream filter union also supports all non-vote logs, or all logs including votes:
-var allLogs = await ws.SubscribeLogsWithFilterAsync(LogsSubscriptionFilter.AllWithVotes);
+// Select all logs using the filter supported by newer nodes:
+var allLogs = await ws.SubscribeLogsWithFilterAsync(LogsSubscriptionFilter.All);
 
 // Account changes:
 var accounts = await ws.SubscribeAccountAsync(tokenProgram);
@@ -1680,7 +2265,7 @@ await foreach (var note in exactAccounts.ReadAllAsync())
         Console.WriteLine($"fallback: {fallback.Encoding}");
 }
 
-// programSubscribe applies the same encoding/commitment pair plus the full account-filter union:
+// programSubscribe also applies the account-filter union:
 var ownerBytes = PublicKey.Parse(SolanaProgramIds.SystemProgram).ToBytes();
 var programAccounts = await ws.SubscribeProgramWithOptionsAsync(
     tokenProgram,
@@ -1730,14 +2315,35 @@ consumers; each notification is delivered to one reader.
 `RpcAccountEncoding.Binary` yields `RpcAccountData.LegacyBinary` (the bare legacy base58 string).
 `Base58`, `Base64`, and `Base64Zstd` yield a tagged `RpcAccountData.Encoded`; `JsonParsed` yields
 `RpcAccountData.Parsed` for a program the node recognizes and a base64 `Encoded` fallback otherwise.
-Pinned Agave applies only encoding and commitment to account notifications, while program notifications also
-apply filters. Shared config fields such as account/program `dataSlice` and `minContextSlot`, plus program
-`withContext` and `sortResults`, are accepted but ignored by those PubSub encoders, so
-`AccountSubscriptionOptions` and `ProgramSubscriptionOptions` do not pretend that they work; use the
-corresponding HTTP options when those fields are required.
+Account subscriptions apply encoding and commitment, and program subscriptions also apply filters.
 
-Two more streams cover the slot lifecycle in depth — both are marked *unstable* by Solana, so their
-wire shape can change between node versions:
+**WebSocket data slices.** Agave 4.5.0 applies `DataSlice` to binary account and program
+notifications. For example, subscribe to an account's first eight bytes:
+
+```csharp
+var slicedChanges = await ws.SubscribeAccountWithOptionsAsync(
+    account,
+    new AccountSubscriptionOptions
+    {
+        Encoding = RpcAccountEncoding.Base64,
+        Commitment = Commitment.Confirmed,
+        DataSlice = new DataSlice(0, 8)
+    });
+await foreach (var note in slicedChanges.ReadAllAsync())
+    Console.WriteLine(note.Value!.Data);
+```
+
+The program equivalent sets `ProgramSubscriptionOptions.DataSlice`; its filters continue to evaluate
+the complete account. For example, add `DataSlice = new DataSlice(0, 32)` to the `programAccounts`
+configuration above. Null requests all data; a zero length or an offset beyond the account returns
+empty binary data. Parsed token records use another encoder and are not sliced; a binary fallback
+can still be sliced. Older nodes may ignore `dataSlice`, so verify provider behavior before relying on
+it for bandwidth reduction. Slice parameters participate in subscription identity and reconnect replay.
+Account/program `minContextSlot` and program `withContext`/`sortResults` remain unexposed no-op PubSub
+fields; use the corresponding HTTP options when those controls are required.
+
+Slot updates and the historical gossip-vote stream are marked *unstable* by Solana, so their
+availability and wire shapes depend on the node version:
 
 ```csharp
 // Every stage a slot moves through: firstShredReceived, createdBank, frozen (with
@@ -1745,22 +2351,36 @@ wire shape can change between node versions:
 await foreach (var update in ws.SubscribeSlotsUpdatesAsync())
     Console.WriteLine($"{update.Slot} {update.Type} fails={update.Stats?.NumFailedTransactions}");
 
-// Votes as they arrive in gossip, before they land in a block. The node must run with
-// --rpc-pubsub-enable-vote-subscription, otherwise the subscribe is rejected:
+// Historical gossip-vote stream: only use with an older node known to emit these notifications.
+// Older nodes require --rpc-pubsub-enable-vote-subscription:
 await foreach (var vote in ws.SubscribeVotesAsync())
     Console.WriteLine($"{vote.VotePubkey} voted on {vote.Slots[^1]}");
 ```
 
+Agave 4.5.0 can accept `voteSubscribe` and return an ID without ever emitting vote notifications;
+the audited Agave 5.0 development snapshot removes the method. An accepted subscription is not proof
+of a live vote feed. Likewise, `LogsSubscriptionFilter.AllWithVotes` includes simple votes on older
+nodes, aliases `All` in 4.5.0, and is removed by the development successor. Prefer `All` for those
+newer nodes. Choosing that filter does not restore the historical vote stream.
+
+When a server returns the same ID for `All` and `AllWithVotes` at the same
+commitment, SolSharp delivers notifications to both readers. Each reader can be cancelled separately.
+Servers that return distinct IDs retain their distinct feeds. Unrelated duplicate IDs remain errors.
+
 The reconnect policy is tunable through `SolanaWsClientOptions`: `AutoReconnect` (on by default), the
 `ReconnectInitialDelay` → `ReconnectMaxDelay` exponential backoff, and `MaxReconnectAttempts` (`0` retries
 forever). When reconnect attempts are exhausted — or auto-reconnect is off — every subscription completes
-with the connection error. `SubscriptionAckTimeout` (30 seconds by default) bounds both initial subscribe
-and reconnect replay acknowledgement waits, so one unresponsive request cannot stall every subscription
-behind it. `MaxPendingSubscriptionRequests` (1,024 by default) caps the combined number of live ACK waits
+with the connection error. `SubscriptionAckTimeout` (30 seconds by default)
+covers the send queue, the write and the acknowledgement for each subscription, including replay.
+Each physical send has a finite deadline as well. A stalled write ends the connection so that
+the reconnect policy can take effect. Cancelling one caller does not cancel a shared write.
+`MaxPendingSubscriptionRequests` (1,024 by default) caps the combined number of live ACK waits
 and compact late-ACK cleanup records. After a timeout or cancellation, the subscription, sink, and request
 parameters are released while a generation-scoped cleanup record remains so a late successful ACK can still
 be unsubscribed; once the cap is reached, further subscriptions fail before they are sent until an ACK or
-connection drop frees space.
+connection drop frees space. The same setting separately caps pending unsubscribe cleanup.
+The receive loop can deliver unrelated notifications during cleanup. If cleanup exceeds its bound
+or an outbound send stalls, the client ends the connection and applies the reconnect policy.
 
 `ReceiveTimeout` (off by default) treats a connection with no complete message for the given interval as
 dropped, so auto-reconnect can replace a silently half-open socket. Only data messages surfaced to the
@@ -1801,8 +2421,64 @@ if (result.IsError)
 `SendAndConfirmTransactionAsync` wraps the send-then-poll flow and throws `TransactionFailedException` if the
 transaction lands but errors.
 
+Both HTTP send-and-confirm methods validate the confirmation commitment and
+timeout before sending bytes. A pre-cancelled call sends nothing. A zero confirmation timeout
+is valid and can expire after submission. A timeout or cancellation after a send does not prove
+that the transaction failed. Check the original signature before considering another transfer.
+Each signature-status response must contain exactly one entry per requested signature.
+An unknown signature has a null entry. Missing or extra entries throw `System.Text.Json.JsonException`.
+
 Both confirmation paths accept any non-negative timeout (or `Timeout.InfiniteTimeSpan`); long WebSocket
 timeouts are chunked internally instead of hitting the platform timer limit.
+
+**Confirmation until blockhash expiry.** Retain the blockhash and its last valid height
+from the same response, and use the same commitment for fetching, preflight, height checks, and
+confirmation:
+
+```csharp
+var commitment = Commitment.Confirmed;
+var lifetime = await rpc.GetLatestBlockhashAsync(commitment);
+var expiringTransaction = new TransactionBuilder()
+    .SetRecentBlockhash(lifetime.Blockhash)
+    .AddInstruction(SystemProgram.Transfer(payer.PublicKey, recipient, lamports))
+    .Build(payer);
+
+try
+{
+    string confirmedSignature = await rpc.SendAndConfirmTransactionUntilExpiredAsync(
+        expiringTransaction.Serialize(),
+        lifetime.LastValidBlockHeight,
+        commitment: commitment,
+        timeout: TimeSpan.FromMinutes(2));
+    Console.WriteLine(confirmedSignature);
+}
+catch (TransactionExpiredException ex)
+{
+    Console.WriteLine($"{ex.Signature} was not observed landed before height {ex.LastValidBlockHeight} expired.");
+}
+```
+
+If the transaction was already sent, call `ConfirmTransactionUntilExpiredAsync(signature,
+lifetime.LastValidBlockHeight, commitment)` instead. That method returns `SignatureStatus` even for
+an on-chain failure, so inspect `IsError`/`Err`; the send-and-confirm wrapper throws
+`TransactionFailedException` for failed execution at the requested commitment.
+
+Ordinary polls stay in the recent status cache, including after a lower-commitment status appears.
+If the recent status is missing and `getBlockHeight` exceeds the last valid height, the helper
+queries transaction history. Only a valid null entry in that final lookup establishes observed
+expiry. A node without transaction history can still confirm a recent transaction. If a final
+lookup is required but unavailable, its RPC error (such as `-32011`) propagates and the outcome
+remains unknown. A visible status can still reach higher commitment after the height limit.
+The confirmation timeout raises
+`TimeoutException`, caller cancellation remains `OperationCanceledException`, and RPC/transport
+failures retain their normal exceptions. `TransactionExpiredException` reports this node's
+observation, not proof about every fork.
+
+Default send options set preflight to the selected commitment; explicit options must match it.
+The wrapper sends once and never rebuilds, signs, or resubmits; node forwarding retries still follow
+`SendTransactionOptions.MaxRetries`. Use a new lifetime only when rebuilding and resigning deliberately.
+These helpers are for recent-blockhash transactions, not durable nonces, whose validity follows nonce
+account state. The original timeout-only confirmation methods remain available.
 
 ## Durable nonces
 
@@ -1900,9 +2576,10 @@ Note that some RPC providers disable or cap JSON-RPC batching; a non-batch reply
 
 ## Allocation-free serialization
 
-`Serialize()` already allocates exactly one right-sized array per call. For hot paths that want zero
-allocations — or to write straight into a reusable buffer — pair `GetSerializedLength()` with
-`TrySerialize(Span<byte>, out int)`:
+For a signed or deserialized transaction, `Serialize()` allocates one right-sized output array.
+To reuse a buffer, pair `GetSerializedLength()` with `TrySerialize(Span<byte>, out int)`.
+The transaction reuses the captured message bytes. Unsigned messages can still allocate
+temporary storage during validation.
 
 ```csharp
 using SolSharp.Programs;
@@ -1945,6 +2622,7 @@ services.AddSolanaRpc(
         {
             resilience.Retry.MaxRetryAttempts = 5;          // back off harder on a busy provider
             resilience.AttemptTimeout.Timeout = TimeSpan.FromSeconds(15);
+            resilience.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(60);
         })
     .ConfigureHttpClient(http =>
         http.DefaultRequestHeaders.Add("x-api-key", apiKey)); // auth header for the provider
@@ -1954,6 +2632,14 @@ Transient reads and replay-safe signed transaction submissions use that retry po
 is explicitly excluded: if a node executes an airdrop but its response is lost, automatically repeating the
 request would create a second airdrop.
 
+For single and batch calls the earliest finite deadline from `HttpClient.Timeout`
+and the configured total resilience timeout covers sending and reading the response body.
+The per-attempt limit controls the resilience pipeline. A timeout during body reading does
+not cause a new request. An explicit caller cancellation retains its cancellation token.
+When reading a stalled body, deadline expiry is reported as an `OperationCanceledException`
+with an inner `TimeoutException`. Failures before response headers can also come from the
+resilience pipeline. The HTTP deadline is separate from the confirmation polling timeout.
+
 The response limit applies to both single and batch calls and is enforced while the HTTP body is streamed,
 before the complete JSON document is buffered.
 
@@ -1961,8 +2647,11 @@ before the complete JSON document is buffered.
 
 - **`RpcException`** — the node returned a JSON-RPC error; `Code` and `Message` carry the summary, while
   `ErrorData` preserves optional structured diagnostics such as preflight logs and units consumed.
-- **`TransactionFailedException`** — from `SendAndConfirmTransactionAsync` when the transaction is confirmed
-  but errored on-chain; `Signature` and the error payload are attached.
+- **`TransactionFailedException`** — both send-and-confirm methods throw this when the transaction
+  reaches the requested commitment with an on-chain error. Inspect `Signature` and the error payload.
+- **`TransactionExpiredException`** — from the expiry-aware helpers when the last valid
+  block height is exceeded and no status is found in the final history lookup. This is separate from
+  an on-chain failure, timeout, or cancellation.
 - **`HttpRequestException`** — a transport-level failure or non-success status (after the resilience pipeline
   has exhausted its retries).
 - **`FormatException`** — malformed input to a parser (`PublicKey.Parse`, `Keypair.Parse`, `Transaction.Deserialize`).

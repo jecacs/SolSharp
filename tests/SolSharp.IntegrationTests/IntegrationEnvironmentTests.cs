@@ -73,7 +73,7 @@ internal static class IntegrationEnvironmentTests
             try
             {
                 // Act
-                var act = () => IntegrationEnvironment.ReportUnavailableData(reason);
+                var act = static () => IntegrationEnvironment.ReportUnavailableData(reason);
 
                 // Assert
                 if (shouldFail)

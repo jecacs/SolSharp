@@ -7,6 +7,7 @@ taken seriously and are appreciated.
 
 | Version | Supported |
 | ------- | --------- |
+| 5.x     | ✅        |
 | 4.x     | ✅        |
 | 3.x     | ✅        |
 | 2.x     | ✅        |
@@ -20,8 +21,8 @@ Fixes ship as patch releases of the supported release lines.
 **Please do not open a public issue for a vulnerability.**
 
 Use GitHub's private vulnerability reporting: **[Security → Report a vulnerability](https://github.com/jecacs/SolSharp/security/advisories/new)**.
-If that is not an option, email the maintainer via the address on the
-[NuGet package page](https://www.nuget.org/packages/SolSharp) ("Contact owners").
+If that is not an option, contact the maintainer through the **Contact owners** link on the
+[NuGet package page](https://www.nuget.org/packages/SolSharp).
 
 What helps: the affected version, a minimal reproduction, and your assessment of the impact
 (e.g. key material exposure, signature forgery, wire-format corruption, denial of service).

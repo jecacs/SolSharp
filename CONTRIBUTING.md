@@ -16,16 +16,20 @@ to the project's [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Development setup
 
-Install the **exact** .NET SDK pinned in `global.json`. The pin is not cosmetic: `IsAotCompatible` and
-`PublishAot` make the SDK record its own toolchain packages in every `packages.lock.json`, so a different
-SDK fails the locked restore below with `NU1004`.
+Run the setup commands from the repository root. Install the **exact** .NET SDK pinned in `global.json`.
+The pin is not cosmetic: `IsAotCompatible` and `PublishAot` make the SDK record its own toolchain packages
+in every `packages.lock.json`, so a different SDK fails the locked restore below with `NU1004`.
 
 ```bash
-curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version "$(jq -r .sdk.version global.json)"
+curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- \
+  --version "$(jq -r .sdk.version global.json)" --install-dir "$HOME/.dotnet"
+export DOTNET_ROOT="$HOME/.dotnet"
+export PATH="$DOTNET_ROOT:$PATH"
+dotnet --version
 ```
 
 Then enable the repository's pre-push hook once per clone. It runs the core developer gates with the same
-flags as their CI counterparts, so common failures are caught locally in about a minute instead of on the
+flags as their CI counterparts, so common failures are caught locally before reaching the
 runner. CI additionally enforces coverage, documentation consistency, package/API validation, and the
 Native AOT consumer smoke:
 

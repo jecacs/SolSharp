@@ -205,4 +205,163 @@ public static class SignatureTests
             signature.Verify(publicKey, "ed25519vectors 3"u8).Should().BeFalse();
         }
     }
+
+    [TestFixture]
+    public sealed class VerifyAll
+    {
+        private const string SecondRfcPublicKey = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+        private const string SecondRfcSignature =
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da" +
+            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00";
+
+        [Test]
+        public void EmptySpan_ReturnsTrue() => Signature.VerifyAll([]).Should().BeTrue();
+
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(63)]
+        [TestCase(64)]
+        [TestCase(65)]
+        [TestCase(257)]
+        public void PublishedRfc8032Vectors_AreAcceptedAtEverySize(int count)
+        {
+            // Arrange
+            var items = ReferenceItems(count);
+
+            // Act
+            var result = Signature.VerifyAll(items);
+
+            // Assert
+            result.Should().BeTrue();
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        [TestCase(64)]
+        public void TamperedMessageAtAnyPosition_ReturnsFalse(int position)
+        {
+            // Arrange
+            var items = ReferenceItems(65);
+            items[position].Message = "s"u8.ToArray();
+
+            // Act
+            var result = Signature.VerifyAll(items);
+
+            // Assert
+            result.Should().BeFalse();
+            result.Should().Be(items.All(static item => item.Signature.Verify(item.PublicKey, item.Message.Span)));
+        }
+
+        [Test]
+        public void WrongPublicKey_ReturnsFalse()
+        {
+            // Arrange
+            var items = ReferenceItems(2);
+            items[1].PublicKey = items[0].PublicKey;
+
+            // Act & Assert
+            Signature.VerifyAll(items).Should().BeFalse();
+        }
+
+        [Test]
+        public void DefaultSignature_ReturnsFalse()
+        {
+            // Arrange
+            var items = ReferenceItems(2);
+            items[1].Signature = default;
+
+            // Act & Assert
+            Signature.VerifyAll(items).Should().BeFalse();
+        }
+
+        [Test]
+        public void OffCurvePublicKey_ReturnsFalse()
+        {
+            // Arrange
+            var items = ReferenceItems(2);
+            items[0].PublicKey = new(Hex(new('f', 64)));
+
+            // Act & Assert
+            Signature.VerifyAll(items).Should().BeFalse();
+        }
+
+        [Test]
+        public void MessageMemorySlice_VerifiesOnlySelectedBytes()
+        {
+            // Arrange
+            var items = ReferenceItems(2);
+            items[1].Message = new byte[] { 0xff, 0x72, 0xff }.AsMemory(1, 1);
+
+            // Act & Assert
+            Signature.VerifyAll(items).Should().BeTrue();
+        }
+
+        [Test]
+        public void GroupingAndDuplicateItems_MatchIndividualVerification()
+        {
+            // Arrange
+            var items = ReferenceItems(65);
+            items[32].Message = "s"u8.ToArray();
+
+            // Act
+            var combined = Signature.VerifyAll(items);
+            var grouped = Signature.VerifyAll(items.AsSpan(0, 32)) && Signature.VerifyAll(items.AsSpan(32));
+            var individual = items.All(static item => item.Signature.Verify(item.PublicKey, item.Message.Span));
+
+            // Assert
+            combined.Should().Be(individual).And.Be(grouped);
+        }
+
+        [TestCase(1)]
+        [TestCase(2)]
+        [TestCase(65)]
+        public void PublishedSmallOrderRVector_MatchesIndividualRejection(int count)
+        {
+            // Arrange: C2SP CCTV vector 5, also used by the individual Wallet verification tests.
+            var items = ReferenceItems(count);
+            items[^1] = (
+                new(Hex(
+                    "0000000000000000000000000000000000000000000000000000000000000000" +
+                    "9472a69cd9a701a50d130ed52189e2455b23767db52cacb8716fb896ffeeac09")),
+                new(Hex("10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f")),
+                "ed25519vectors 3"u8.ToArray());
+
+            // Act & Assert
+            Signature.VerifyAll(items).Should().BeFalse();
+            items[^1].Signature.Verify(items[^1].PublicKey, items[^1].Message.Span).Should().BeFalse();
+        }
+
+        [Test]
+        public void PublishedMixedTorsionVector_MatchesIndividualAcceptance()
+        {
+            // Arrange: C2SP CCTV vector 7, already accepted by the individual Wallet verifier.
+            var items = ReferenceItems(3);
+            items[1] = (
+                new(Hex(
+                    "36684ea91032ba5b1dbab2d02f4debc74c3327f2b3802e2e4d371aa42b12b56b" +
+                    "bbfd00bd9c259d8d222d15e67a3d8228585050dbb9b9585be20d8fadc721da03")),
+                new(Hex("10eb7c3acfb2bed3e0d6ab89bf5a3d6afddd1176ce4812e38d9fd485058fdb1f")),
+                "ed25519vectors"u8.ToArray());
+
+            // Act & Assert
+            Signature.VerifyAll(items).Should().BeTrue();
+            items[1].Signature.Verify(items[1].PublicKey, items[1].Message.Span).Should().BeTrue();
+        }
+
+        private static (Signature Signature, PublicKey PublicKey, ReadOnlyMemory<byte> Message)[] ReferenceItems(int count)
+        {
+            var first = new Signature(Hex(RfcSignature));
+            var firstKey = new PublicKey(Hex(RfcPublicKey));
+            var second = new Signature(Hex(SecondRfcSignature));
+            var secondKey = new PublicKey(Hex(SecondRfcPublicKey));
+            ReadOnlyMemory<byte> secondMessage = "r"u8.ToArray();
+            return
+            [
+                .. Enumerable.Range(0, count)
+                    .Select(index => index % 2 == 0
+                        ? (first, firstKey, ReadOnlyMemory<byte>.Empty)
+                        : (second, secondKey, secondMessage))
+            ];
+        }
+    }
 }

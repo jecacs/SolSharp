@@ -1,0 +1,13 @@
+[package]
+name = "solsharp-tx-vectors"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "generate"
+path = "generate.rs"
+
+[dependencies]
+solana-message = { version = "=6.0.0", features = ["wincode"] }
+solana-loader-v3-interface = { version = "=9.0.0", features = ["wincode"] }
+wincode = "=0.6.3"

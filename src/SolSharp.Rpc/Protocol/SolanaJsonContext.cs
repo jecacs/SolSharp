@@ -54,6 +54,7 @@ namespace SolSharp.Rpc.Protocol;
 [JsonSerializable(typeof(LargestAccountsConfig))]
 [JsonSerializable(typeof(VoteAccountsConfig))]
 [JsonSerializable(typeof(LeaderScheduleConfig))]
+[JsonSerializable(typeof(VatActiveSetRankMapConfig))]
 [JsonSerializable(typeof(BlockProductionConfig))]
 // HTTP responses - the JSON-RPC error object plus every result shape requested by the client
 // (the envelope itself is walked with a Utf8JsonReader in SolanaRpcClient, not deserialized).
@@ -101,6 +102,7 @@ namespace SolSharp.Rpc.Protocol;
 [JsonSerializable(typeof(RpcContextValue<LargestAccount[]>))]
 [JsonSerializable(typeof(PerformanceSample[]))]
 [JsonSerializable(typeof(AgGenesisCertificate))]
+[JsonSerializable(typeof(RpcContextValue<VatActiveSetRankMap?>))]
 // WebSocket notification payloads (SubscriptionSink roots).
 [JsonSerializable(typeof(SlotInfo))]
 [JsonSerializable(typeof(VoteNotification))]
@@ -125,6 +127,8 @@ namespace SolSharp.Rpc.Protocol;
 [JsonSerializable(typeof(ParsedTransactionConfig))]
 [JsonSerializable(typeof(ParsedTransactionMeta))]
 [JsonSerializable(typeof(ParsedInstructionInfo))]
+[JsonSerializable(typeof(IReadOnlyList<ParsedInnerInstructions>))]
+[JsonSerializable(typeof(IReadOnlyList<InnerInstructionGroup>))]
 [JsonSerializable(typeof(IReadOnlyList<PublicKey>))]
 [JsonSerializable(typeof(IReadOnlyList<string>))]
 [JsonSourceGenerationOptions(

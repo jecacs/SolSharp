@@ -237,7 +237,7 @@ public static class MessageV1Tests
         }
 
         [Test]
-        public void SixtyFiveAddresses_Throws()
+        public void SixtyFiveAddresses_CompilesWithoutClusterAdmission()
         {
             // Arrange: payer + 63 instruction accounts + program = 65 distinct addresses.
             var instruction = new Instruction
@@ -248,10 +248,11 @@ public static class MessageV1Tests
             };
 
             // Act
-            Action act = () => MessageV1.Compile(Pk(1), new Hash(Fill(8)), [instruction]);
+            var message = MessageV1.Compile(Pk(1), new Hash(Fill(8)), [instruction]);
 
             // Assert
-            act.Should().Throw<ArgumentException>().WithMessage("*at most 64 accounts*");
+            message.AccountKeys.Should().HaveCount(65);
+            MessageV1.Deserialize(message.Serialize()).AccountKeys.Should().HaveCount(65);
         }
 
         [Test]
@@ -481,7 +482,6 @@ public static class MessageV1Tests
 
         [TestCase(1, 13)]
         [TestCase(40, 65)]
-        [TestCase(41, 65)]
         public void CountAboveV1Maximum_Throws(int offset, byte value)
         {
             // Arrange
