@@ -66,7 +66,7 @@ public readonly record struct StakeAccountMetadata(
 /// <param name="ActivationEpoch">The epoch in which activation began.</param>
 /// <param name="DeactivationEpoch">The epoch in which deactivation began, or <see cref="ulong.MaxValue"/>.</param>
 /// <param name="Reserved">The reserved 64-bit compatibility field.</param>
-public readonly record struct StakeDelegation(
+public readonly partial record struct StakeDelegation(
     PublicKey Voter,
     ulong Lamports,
     ulong ActivationEpoch,

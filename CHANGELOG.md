@@ -7,6 +7,84 @@ version (on the earlier 0.x releases, minor versions could carry them).
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-20
+
+### Why upgrade from 4.x?
+
+We recommend upgrading to 5.0.0, especially for applications that import wallets, submit
+transactions or keep long-lived RPC subscriptions open.
+
+Solana clients can now read larger V1 messages, see how much of a staking payout came from
+block revenue, and calculate Token-2022 fees and account sizes locally. Applications that submit
+transactions can distinguish an expired blockhash from a timeout and avoid sending a transaction
+when the confirmation arguments are invalid. WebSocket subscribers can share a log feed on Agave 4.5
+without losing the connection when the server reuses a subscription ID.
+
+This is a major release because existing callers can observe different instruction bytes,
+exceptions and an inlined constant. The target stays on .NET 10.
+Read [Upgrading from 4.x](docs/USAGE.md#upgrading-from-4x) before deploying.
+
+### Breaking changes and migration
+
+- V1 messages now accept the full one-byte address count. `MessageV1.MaxAccounts` changed from 64
+  to 255. Rebuild consumers that inline this constant. Use `SetV1AdmissionOptions`,
+  `ValidateForSubmission` or `ValidateV1ForSubmission` for the target cluster's lower account limit
+  and the 4,096-byte transaction budget including signature slots. Higher limits require explicit
+  feature settings. The 128-account gate is from a development revision.
+- Upgradeable loader deploy, upgrade and close now emit the canonical loader v3 interface 9.0.0 bytes
+  without trailing flags. Existing signatures remain available. Requests to preserve the buffer
+  (`closeBuffer: false`) or tombstone a program (`tombstone: true`) now throw `ArgumentException`.
+  Verify the target program version before rebuilding and signing transactions.
+- `VoteProgram.DepositDelegatorRewards` includes the read-only System Program. This corrects the
+  instruction layout. Agave 4.5.0 still rejects the operation at runtime.
+- Standard non-ASCII mnemonic imports now throw `PlatformNotSupportedException` if the runtime
+  cannot normalize Unicode. If an older invariant-mode app created the wallet, follow the
+  [recovery instructions](docs/USAGE.md#keys-and-wallets) and verify the address before signing.
+
+### Added
+
+- Added `GetVatActiveSetRankMapAsync`, vote-account leader schedule keys, parsed or compiled simulation
+  inner instructions and binary data slices for account and program subscriptions. Added the optional
+  `LoadedAccountsDataSize` field on raw and parsed transaction metadata.
+- Added recent-blockhash confirmation and single-send helpers using the last valid block height.
+  `TransactionExpiredException` distinguishes expiration from cancellation, timeout and on-chain errors.
+  Durable nonces retain their separate lifetime semantics.
+- Added 14 typed Token-2022 extension views, local fee and inverse-fee calculations, interest-bearing
+  and scaled UI conversions, account sizing and strict decoding for 58 operations across 15 extension
+  families. The general classifier retains its raw payload and exposes typed fields when recognized.
+- Added p-ATA `CreateWithArgs` and mixed-program and multisig nested recovery. Added
+  `StakeProgramCompact`, local `StakeDelegation.GetActivationStatus` and a standalone `VoteStateV5`
+  reader. Existing Stake builders retain their original account lists.
+- Added explicit raw UTF-8 recovery for legacy mnemonics and `Signature.VerifyAll` for independent
+  messages. Standard mnemonic imports keep NFKD normalization and signature checks retain the
+  existing Wallet verification rules.
+
+### Fixed
+
+- Standard BIP-39 imports reject non-ASCII input when runtime NFKD normalization is unavailable.
+  Existing invariant-mode wallets may need explicit raw UTF-8 recovery. Validate the recovered
+  public key against a trusted address. Both import modes reject malformed UTF-16, and SLIP-0010
+  paths reject embedded NUL characters.
+- Validate HTTP confirmation arguments before submission and require exactly one status per
+  signature. Recent-blockhash confirmation polls the recent cache and only requests history
+  when a status is absent after the last valid height. An unavailable history lookup remains
+  an RPC error.
+- Apply HTTP client and total resilience deadlines through bounded response reads, including
+  batches. Bound WebSocket subscription establishment and outbound writes. Keep unsubscribe
+  cleanup off the receive loop and allow server-confirmed log filter aliases at equal commitment.
+- Preserved `blockRewardAmount` separately from the total inflation reward response and recognized
+  `VATDebit` and `BlockRevenueSharing` in reward metadata.
+- Documented node-specific fee estimates, scan RPC availability and vote subscription behavior.
+  Updated the usage guide and compatibility references and added Rider MCP guidance for contributors.
+
+### Build and tooling
+
+- Updated the pinned .NET 10 SDK and SourceLink to 10.0.405. The SDK supplies ILLink and ILCompiler
+  10.0.16 privately. Synchronized solution, benchmark and packed consumer locks and kept build
+  tools out of the package dependency list.
+- Updated Microsoft.Extensions.Http.Resilience to 10.11.1, logging abstractions and test dependency
+  injection to 10.0.16, Microsoft.NET.Test.Sdk to 18.13.0 and NUnit3TestAdapter to 6.4.0.
+
 ## [4.0.2] - 2026-11-30
 
 ### Changed
@@ -753,7 +831,8 @@ bundles four layered assemblies.
   transaction building, signing and serialization, `Transaction.Deserialize`, and instruction
   decompilation — every wire format validated byte-for-byte against the Rust `solana-sdk`.
 
-[Unreleased]: https://github.com/jecacs/SolSharp/compare/v4.0.2...HEAD
+[Unreleased]: https://github.com/jecacs/SolSharp/compare/v5.0.0...HEAD
+[5.0.0]: https://github.com/jecacs/SolSharp/compare/v4.0.2...v5.0.0
 [4.0.2]: https://github.com/jecacs/SolSharp/compare/v4.0.1...v4.0.2
 [4.0.1]: https://github.com/jecacs/SolSharp/compare/v4.0.0...v4.0.1
 [4.0.0]: https://github.com/jecacs/SolSharp/compare/v3.2.0...v4.0.0

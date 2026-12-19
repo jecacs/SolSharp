@@ -131,6 +131,104 @@ public sealed record TokenExtensionSet
         }
     }
 
+    /// <summary>Decodes the <see cref="ExtensionType.ConfidentialTransferMint"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.ConfidentialTransferMint"/>, or <c>null</c> when absent or malformed.</returns>
+    public ConfidentialTransferMint? GetConfidentialTransferMint()
+        => Find(ExtensionType.ConfidentialTransferMint) is { Length: ConfidentialTransferMint.Length } data
+            ? ConfidentialTransferMint.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.ConfidentialTransferAccount"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.ConfidentialTransferAccount"/>, or <c>null</c> when absent or malformed.</returns>
+    public ConfidentialTransferAccount? GetConfidentialTransferAccount()
+        => Find(ExtensionType.ConfidentialTransferAccount) is { Length: ConfidentialTransferAccount.Length } data
+            ? ConfidentialTransferAccount.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.ConfidentialTransferFeeConfig"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.ConfidentialTransferFeeConfig"/>, or <c>null</c> when absent or malformed.</returns>
+    public ConfidentialTransferFeeConfig? GetConfidentialTransferFeeConfig()
+        => Find(ExtensionType.ConfidentialTransferFeeConfig) is { Length: ConfidentialTransferFeeConfig.Length } data
+            ? ConfidentialTransferFeeConfig.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.ConfidentialTransferFeeAmount"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.ConfidentialTransferFeeAmount"/>, or <c>null</c> when absent or malformed.</returns>
+    public ConfidentialTransferFeeAmount? GetConfidentialTransferFeeAmount()
+        => Find(ExtensionType.ConfidentialTransferFeeAmount) is { Length: ConfidentialTransferFeeAmount.Length } data
+            ? ConfidentialTransferFeeAmount.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.ConfidentialMintBurn"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.ConfidentialMintBurn"/>, or <c>null</c> when absent or malformed.</returns>
+    public ConfidentialMintBurn? GetConfidentialMintBurn()
+        => Find(ExtensionType.ConfidentialMintBurn) is { Length: ConfidentialMintBurn.Length } data
+            ? ConfidentialMintBurn.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.InterestBearingConfig"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.InterestBearingConfig"/>, or <c>null</c> when absent or malformed.</returns>
+    public InterestBearingConfig? GetInterestBearingConfig()
+        => Find(ExtensionType.InterestBearingConfig) is { Length: InterestBearingConfig.Length } data
+            ? InterestBearingConfig.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.CpiGuard"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.CpiGuard"/>, or <c>null</c> when absent or malformed.</returns>
+    public CpiGuard? GetCpiGuard()
+        => Find(ExtensionType.CpiGuard) is { Length: CpiGuard.Length } data
+            ? CpiGuard.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.TransferHook"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.TransferHook"/>, or <c>null</c> when absent or malformed.</returns>
+    public TransferHook? GetTransferHook()
+        => Find(ExtensionType.TransferHook) is { Length: TransferHook.Length } data
+            ? TransferHook.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.TransferHookAccount"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.TransferHookAccount"/>, or <c>null</c> when absent or malformed.</returns>
+    public TransferHookAccount? GetTransferHookAccount()
+        => Find(ExtensionType.TransferHookAccount) is { Length: TransferHookAccount.Length } data
+            ? TransferHookAccount.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.GroupPointer"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.GroupPointer"/>, or <c>null</c> when absent or malformed.</returns>
+    public GroupPointer? GetGroupPointer()
+        => Find(ExtensionType.GroupPointer) is { Length: GroupPointer.Length } data
+            ? GroupPointer.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.GroupMemberPointer"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.GroupMemberPointer"/>, or <c>null</c> when absent or malformed.</returns>
+    public GroupMemberPointer? GetGroupMemberPointer()
+        => Find(ExtensionType.GroupMemberPointer) is { Length: GroupMemberPointer.Length } data
+            ? GroupMemberPointer.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.ScaledUiAmount"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.ScaledUiAmountConfig"/>, or <c>null</c> when absent or malformed.</returns>
+    public ScaledUiAmountConfig? GetScaledUiAmountConfig()
+        => Find(ExtensionType.ScaledUiAmount) is { Length: ScaledUiAmountConfig.Length } data
+            ? ScaledUiAmountConfig.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.Pausable"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.PausableConfig"/>, or <c>null</c> when absent or malformed.</returns>
+    public PausableConfig? GetPausableConfig()
+        => Find(ExtensionType.Pausable) is { Length: PausableConfig.Length } data
+            ? PausableConfig.Decode(data)
+            : null;
+
+    /// <summary>Decodes the <see cref="ExtensionType.PermissionedBurn"/> extension when present with its exact fixed length.</summary>
+    /// <returns>The decoded <see cref="Token2022.PermissionedBurnConfig"/>, or <c>null</c> when absent or malformed.</returns>
+    public PermissionedBurnConfig? GetPermissionedBurnConfig()
+        => Find(ExtensionType.PermissionedBurn) is { Length: PermissionedBurnConfig.Length } data
+            ? PermissionedBurnConfig.Decode(data)
+            : null;
+
     private static TokenExtensionSet? Decode(ReadOnlySpan<byte> data, int baseLength, byte expectedAccountType)
     {
         if (data.Length < baseLength || data.Length == MultisigLength)

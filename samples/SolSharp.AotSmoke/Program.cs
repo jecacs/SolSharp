@@ -25,6 +25,8 @@ var keyJson = keypair.ToJsonArray();
 using var importedKeypair = Keypair.FromJsonArray(keyJson);
 Check(importedKeypair.PublicKey == keypair.PublicKey, "AOT key-file export/import");
 
+CheckMnemonicImports();
+
 var offchain = OffchainMessage.Create("solsharp aot off-chain smoke");
 var offchainSignature = offchain.Sign(keypair);
 var parsedOffchain = OffchainMessage.Deserialize(offchain.Serialize());
@@ -103,6 +105,36 @@ var v1Wire = v1Transaction.Serialize();
 var parsedV1 = Transaction.Deserialize(v1Wire);
 Check(parsedV1.Version == TransactionVersion.V1 && parsedV1.VerifySignatures(), "V1 transaction round-trip");
 
+var expandedV1 = new TransactionBuilder()
+    .SetFeePayer(keypair.PublicKey)
+    .SetRecentBlockhash(blockhash)
+    .SetV1AdmissionOptions(new() { AccountLockLimit96Active = true })
+    .AddInstruction(new()
+    {
+        ProgramId = recipient,
+        Accounts =
+        [
+            .. Enumerable.Range(1, 63).Select(static value =>
+                AccountMeta.Readonly(new([.. Enumerable.Repeat((byte)value, PublicKey.Length)])))
+        ],
+        Data = []
+    })
+    .BuildMessageV1();
+var expandedTransaction = Transaction.Deserialize(Transaction.Create(expandedV1).SignAll(keypair).Serialize());
+expandedTransaction.ValidateV1ForSubmission(new() { AccountLockLimit96Active = true });
+Check(expandedTransaction.Message.AccountKeys.Count == 65 && expandedTransaction.VerifySignatures(), "V1 96-account admission opt-in");
+var defaultAdmissionRejected = false;
+try
+{
+    expandedTransaction.ValidateV1ForSubmission(new());
+}
+catch (FormatException)
+{
+    defaultAdmissionRejected = true;
+}
+
+Check(defaultAdmissionRejected, "V1 default 64-account admission rejection");
+
 var (pda, _) = ProgramDerivedAddress.FindProgramAddress(["smoke"u8.ToArray()], recipient);
 var ata = AssociatedTokenAccount.GetAddress(keypair.PublicKey, recipient);
 Check(pda != default && ata != default, "PDA/ATA derivation");
@@ -143,9 +175,42 @@ Check(
         Fee: 5_000,
         LoadedAccountsDataSize: 3,
         Accounts: [{ Space: 3 }],
-        ReturnData.Data: [4, 5]
+        ReturnData.Data: [4, 5],
+        InnerInstructions: [{ Index: 0, Instructions: [{ Program: "system", Parsed.Type: "transfer" }, { Data: "12" }] }],
+        CompiledInnerInstructions: null
     },
-    "simulateTransaction current fields");
+    "simulateTransaction current fields and parsed CPI");
+
+var compiledSimulation = await client.SimulateTransactionAsync(
+    wire,
+    new() { InnerInstructions = true, InnerInstructionsEncoding = RpcTransactionEncoding.Json });
+Check(
+    compiledSimulation is
+    {
+        InnerInstructions: null,
+        CompiledInnerInstructions: [{ Index: 0, Instructions: [{ ProgramIdIndex: 1, Accounts: [0, 1], Data: "12", StackHeight: 2 }] }]
+    },
+    "simulateTransaction compiled CPI");
+
+var rankMap = await client.GetVatActiveSetRankMapAsync(8, new() { Identity = recipient, MinContextSlot = 3 });
+Check(
+    rankMap is { Context.Slot: 42, Value: { Epoch: 7, TotalStake: 100, Validators: [{ Rank: 0, Stake: 100 }] } } &&
+    rankMap.Value.Validators[0].NodePublicKey == recipient &&
+    rankMap.Value.Validators[0].VotePublicKey.ToString() == "Vote111111111111111111111111111111111111111" &&
+    rankMap.Value.Validators[0].BlsPublicKeyCompressed == new string('1', 48),
+    "getVatActiveSetRankMap typed context and validator");
+using (var request = JsonDocument.Parse(handler.LastRequestBody!))
+{
+    var parameters = request.RootElement.GetProperty("params");
+    Check(
+        parameters[0].GetUInt64() == 8 &&
+        parameters[1].GetProperty("identity").GetString() == systemProgram &&
+        parameters[1].GetProperty("minContextSlot").GetUInt64() == 3,
+        "getVatActiveSetRankMap request options");
+}
+
+var rewards = await client.GetInflationRewardAsync([recipient]);
+Check(rewards is [{ Amount: 17, BlockRewardAmount: 7 }], "getInflationReward block reward component");
 
 var agGenesis = await client.GetAgGenesisCertificateAsync();
 Check(agGenesis is null, "getAgGenesisCert nullable result");
@@ -232,6 +297,106 @@ static void Check(bool condition, string what)
     throw new InvalidOperationException($"AOT smoke failed: {what}.");
 }
 
+static void CheckMnemonicImports()
+{
+    const string mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const string path = "m/44'/501'/0'/0'";
+    var asciiSeed = Bip39.ToSeed(mnemonic, "TREZOR");
+    try
+    {
+        Check(
+            asciiSeed.AsSpan().SequenceEqual(Convert.FromHexString(
+                "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e5349553" +
+                "1f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04")),
+            "BIP-39 ASCII reference vector");
+    }
+    finally
+    {
+        CryptographicOperations.ZeroMemory(asciiSeed);
+    }
+
+    using var asciiDirect = Keypair.FromMnemonic(mnemonic);
+    using var asciiPath = Keypair.FromMnemonicAtPath(mnemonic, path);
+    Check(asciiDirect.PublicKey.ToString() == "EHqmfkN89RJ7Y33CXM6uCzhVeuywHoJXZZLszBHHZy7o", "ASCII mnemonic direct import");
+    Check(asciiPath.PublicKey.ToString() == "HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk", "ASCII mnemonic path import");
+
+    using var rawDirect = Keypair.FromMnemonicWithoutNormalization(mnemonic, "café");
+    using var rawPath = Keypair.FromMnemonicAtPathWithoutNormalization(mnemonic, path, "café");
+    var rawDirectSeed = rawDirect.ToSeedBytes();
+    var rawPathSeed = rawPath.ToSeedBytes();
+    try
+    {
+        Check(
+            rawDirectSeed.AsSpan().SequenceEqual(Convert.FromHexString("3f71749629d237c8505c83d334e9a05d9430650ee41a5da768cb4bfe1ebd0882")),
+            "raw UTF-8 direct recovery vector");
+        Check(
+            rawPathSeed.AsSpan().SequenceEqual(Convert.FromHexString("c9feafc00cc23e7f9925b4b410f70ffb8e31e369e8cd912a2788827030a137a1")),
+            "raw UTF-8 path recovery vector");
+    }
+    finally
+    {
+        CryptographicOperations.ZeroMemory(rawDirectSeed);
+        CryptographicOperations.ZeroMemory(rawPathSeed);
+    }
+
+    if ("é".Normalize(NormalizationForm.FormKD) == "e\u0301")
+    {
+        using var normalized = Keypair.FromMnemonic(mnemonic, "café");
+        using var decomposed = Keypair.FromMnemonic(mnemonic, "cafe\u0301");
+        using var normalizedPath = Keypair.FromMnemonicAtPath(mnemonic, path, "café");
+        using var decomposedPath = Keypair.FromMnemonicAtPath(mnemonic, path, "cafe\u0301");
+        Check(normalized.PublicKey == decomposed.PublicKey, "BIP-39 Unicode direct normalization");
+        Check(normalizedPath.PublicKey == decomposedPath.PublicKey, "BIP-39 Unicode path normalization");
+    }
+    else
+    {
+        foreach (var (phrase, passphrase) in new[] { (mnemonic, "café"), (mnemonic, "cafe\u0301"), ("académie", "") })
+        {
+            CheckThrows<PlatformNotSupportedException>(
+                () => CryptographicOperations.ZeroMemory(Bip39.ToSeed(phrase, passphrase)),
+                "invariant BIP-39 non-ASCII seed rejection");
+            CheckThrows<PlatformNotSupportedException>(
+                () =>
+                {
+                    using var rejected = Keypair.FromMnemonic(phrase, passphrase);
+                },
+                "invariant BIP-39 non-ASCII direct rejection");
+            CheckThrows<PlatformNotSupportedException>(
+                () =>
+                {
+                    using var rejected = Keypair.FromMnemonicAtPath(phrase, path, passphrase);
+                },
+                "invariant BIP-39 non-ASCII path rejection");
+        }
+    }
+
+    CheckThrows<ArgumentException>(
+        static () => CryptographicOperations.ZeroMemory(Bip39.ToSeed(mnemonic, "\ud800")),
+        "malformed UTF-16 normalized rejection");
+    CheckThrows<ArgumentException>(
+        static () => CryptographicOperations.ZeroMemory(Bip39.ToSeedWithoutNormalization(mnemonic, "\ud800")),
+        "malformed UTF-16 raw rejection");
+    CheckThrows<FormatException>(
+        static () => CryptographicOperations.ZeroMemory(Slip10.DeriveEd25519(new byte[16], "m/1\0'")),
+        "SLIP-0010 NUL index rejection");
+}
+
+static void CheckThrows<TException>(Action action, string what)
+    where TException : Exception
+{
+    try
+    {
+        action();
+    }
+    catch (TException)
+    {
+        Check(true, what);
+        return;
+    }
+
+    Check(false, what);
+}
+
 /// <summary>Answers each JSON-RPC method with a canned response, keyed on the request body.</summary>
 internal sealed class CannedRpcHandler : HttpMessageHandler
 {
@@ -245,7 +410,16 @@ internal sealed class CannedRpcHandler : HttpMessageHandler
         """{"jsonrpc":"2.0","result":[],"id":1}""";
 
     private const string SimulateTransactionJson =
-        """{"jsonrpc":"2.0","result":{"context":{"slot":2,"apiVersion":"3.1.0"},"value":{"err":null,"logs":[],"accounts":[{"lamports":42,"data":["AQID","base64"],"owner":"11111111111111111111111111111111","executable":false,"rentEpoch":0,"space":3}],"unitsConsumed":10,"loadedAccountsDataSize":3,"returnData":{"programId":"11111111111111111111111111111111","data":["BAU=","base64"]},"innerInstructions":[],"fee":5000}},"id":1}""";
+        """{"jsonrpc":"2.0","result":{"context":{"slot":2,"apiVersion":"3.1.0"},"value":{"err":null,"logs":[],"accounts":[{"lamports":42,"data":["AQID","base64"],"owner":"11111111111111111111111111111111","executable":false,"rentEpoch":0,"space":3}],"unitsConsumed":10,"loadedAccountsDataSize":3,"returnData":{"programId":"11111111111111111111111111111111","data":["BAU=","base64"]},"innerInstructions":[{"index":0,"instructions":[{"program":"system","programId":"11111111111111111111111111111111","parsed":{"type":"transfer","info":{"lamports":1}},"stackHeight":2},{"programId":"11111111111111111111111111111111","accounts":["11111111111111111111111111111111"],"data":"12","stackHeight":null}]}],"fee":5000}},"id":1}""";
+
+    private const string CompiledSimulateTransactionJson =
+        """{"jsonrpc":"2.0","result":{"context":{"slot":2},"value":{"err":null,"innerInstructions":[{"index":0,"instructions":[{"programIdIndex":1,"accounts":[0,1],"data":"12","stackHeight":2}]}]}},"id":1}""";
+
+    private const string VatActiveSetRankMapJson =
+        """{"jsonrpc":"2.0","result":{"context":{"slot":42},"value":{"epoch":7,"totalStake":100,"validators":[{"rank":0,"votePubkey":"Vote111111111111111111111111111111111111111","nodePubkey":"11111111111111111111111111111111","blsPubkeyCompressed":"111111111111111111111111111111111111111111111111","stake":100}]}},"id":1}""";
+
+    private const string InflationRewardJson =
+        """{"jsonrpc":"2.0","result":[{"epoch":7,"effectiveSlot":8,"amount":17,"blockRewardAmount":7,"postBalance":117}],"id":1}""";
 
     private const string AgGenesisCertificateJson =
         """{"jsonrpc":"2.0","result":null,"id":1}""";
@@ -273,7 +447,10 @@ internal sealed class CannedRpcHandler : HttpMessageHandler
             _ when body.Contains("getLatestBlockhash") => LatestBlockhashJson,
             _ when body.Contains("getProgramAccounts") => ProgramAccountsJson,
             _ when body.Contains("getAccountInfo") => AccountInfoJson,
+            _ when body.Contains("simulateTransaction") && body.Contains("\"innerInstructionsEncoding\":\"json\"") => CompiledSimulateTransactionJson,
             _ when body.Contains("simulateTransaction") => SimulateTransactionJson,
+            _ when body.Contains("getVatActiveSetRankMap") => VatActiveSetRankMapJson,
+            _ when body.Contains("getInflationReward") => InflationRewardJson,
             _ when body.Contains("getAgGenesisCert") => AgGenesisCertificateJson,
             _ when body.Contains("getTransaction") && body.Contains("jsonParsed") => ParsedVersionedTransactionJson,
             _ when body.Contains("getTransaction") => VersionedTransactionJson,

@@ -91,7 +91,8 @@ internal static class RpcRequests
         ulong? minContextSlot,
         IReadOnlyList<PublicKey>? accounts,
         RpcAccountEncoding accountsEncoding,
-        bool innerInstructions) =>
+        bool innerInstructions,
+        RpcTransactionEncoding? innerInstructionsEncoding = null) =>
         new()
         {
             Method = RpcMethods.SimulateTransaction,
@@ -112,7 +113,8 @@ internal static class RpcRequests
                             Encoding = accountsEncoding.WireName,
                             Addresses = [.. accounts]
                         },
-                    InnerInstructions = innerInstructions ? true : null
+                    InnerInstructions = innerInstructions ? true : null,
+                    InnerInstructionsEncoding = innerInstructionsEncoding?.WireName
                 }
             ]
         };
@@ -450,16 +452,23 @@ internal static class RpcRequests
             ]
         };
 
-    public static RpcRequest GetLeaderSchedule(ulong? slot, Commitment? commitment, PublicKey? identity = null)
+    public static RpcRequest GetLeaderSchedule(ulong? slot, Commitment? commitment, PublicKey? identity = null, bool? keyByVoteAccount = null)
     {
         // The slot stays in position 0 even when absent: the node expects a u64-or-null there, so a bare
         // [config] would be misread as the slot. null! puts a literal JSON null without the nullable warning.
         object[] parameters = slot is { } s
-            ? [s, new LeaderScheduleConfig { Identity = identity, Commitment = commitment }]
-            : [null!, new LeaderScheduleConfig { Identity = identity, Commitment = commitment }];
+            ? [s, new LeaderScheduleConfig { Identity = identity, KeyByVoteAccount = keyByVoteAccount, Commitment = commitment }]
+            : [null!, new LeaderScheduleConfig { Identity = identity, KeyByVoteAccount = keyByVoteAccount, Commitment = commitment }];
 
         return new() { Method = RpcMethods.GetLeaderSchedule, Params = parameters };
     }
+
+    public static RpcRequest GetVatActiveSetRankMap(ulong slot, PublicKey? identity, ulong? minContextSlot) =>
+        new()
+        {
+            Method = RpcMethods.GetVatActiveSetRankMap,
+            Params = [slot, new VatActiveSetRankMapConfig { Identity = identity, MinContextSlot = minContextSlot }]
+        };
 
     public static RpcRequest GetBlocks(
         ulong startSlot,
@@ -673,6 +682,7 @@ internal static class RpcMethods
     public const string GetVoteAccounts = "getVoteAccounts";
     public const string GetInflationReward = "getInflationReward";
     public const string GetLeaderSchedule = "getLeaderSchedule";
+    public const string GetVatActiveSetRankMap = "getVatActiveSetRankMap";
     public const string GetBlocks = "getBlocks";
     public const string GetClusterNodes = "getClusterNodes";
     public const string GetBlockCommitment = "getBlockCommitment";

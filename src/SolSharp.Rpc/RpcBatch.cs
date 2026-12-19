@@ -100,7 +100,7 @@ public sealed class RpcBatch
     /// <exception cref="InvalidOperationException">The batch is empty or was already executed.</exception>
     /// <exception cref="RpcException">The node's reply was not a JSON-RPC batch response.</exception>
     /// <exception cref="HttpRequestException">The request failed at the transport level or returned a non-success status.</exception>
-    /// <exception cref="OperationCanceledException">The <paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled the request or an HTTP request deadline elapsed.</exception>
     public async Task ExecuteAsync(CancellationToken cancellationToken = default)
     {
         if (_executed)

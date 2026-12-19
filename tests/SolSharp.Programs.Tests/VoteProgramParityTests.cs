@@ -186,6 +186,19 @@ public static class VoteProgramParityTests
     public sealed class DepositDelegatorRewards
     {
         [Test]
+        public void MatchesUpstreamFundingAndSystemAccounts()
+        {
+            // Act
+            var instruction = VoteProgram.DepositDelegatorRewards(Pk(1), Pk(2), 7);
+
+            // Assert
+            instruction.Accounts.Should().Equal(
+                AccountMeta.Writable(Pk(1)),
+                AccountMeta.WritableSigner(Pk(2)),
+                AccountMeta.Readonly(SystemProgram.ProgramId));
+        }
+
+        [Test]
         public void MatchesBincodeEnumAndStructOrder()
             => Hex(VoteProgram.DepositDelegatorRewards(Pk(1), Pk(2), 0x0102030405060708))
                 .Should().Be("130000000807060504030201");

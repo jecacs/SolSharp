@@ -90,6 +90,30 @@ public readonly struct Signature : IEquatable<Signature>
         return false;
     }
 
+    /// <summary>
+    /// Verifies every signature against its corresponding public key and exact message, using the
+    /// same Wallet policy as <see cref="Verify"/>. Each signature is checked individually, in order;
+    /// this does not use cryptographic batch verification or change verification rules.
+    /// </summary>
+    /// <param name="signatures">
+    /// A finite span of signature, public key, and message tuples. Message storage must remain
+    /// unchanged for the duration of this call.
+    /// </param>
+    /// <returns>
+    /// <c>true</c> if the span is empty or <see cref="Verify"/> accepts every item; <c>false</c> at the
+    /// first rejected item. The result does not depend on how items are grouped into spans.
+    /// </returns>
+    public static bool VerifyAll(ReadOnlySpan<(Signature Signature, PublicKey PublicKey, ReadOnlyMemory<byte> Message)> signatures)
+    {
+        foreach (var (signature, publicKey, message) in signatures)
+        {
+            if (!signature.Verify(publicKey, message.Span))
+                return false;
+        }
+
+        return true;
+    }
+
     /// <summary>Writes the 64 raw bytes into <paramref name="destination"/>.</summary>
     /// <param name="destination">The span to write into; must be at least <see cref="Length"/> bytes.</param>
     /// <exception cref="ArgumentException"><paramref name="destination"/> is smaller than <see cref="Length"/> bytes.</exception>

@@ -94,8 +94,9 @@ public static class UpgradeableBpfLoaderProgram
     /// <param name="upgradeAuthority">The upgrade-authority signer.</param>
     /// <param name="programLamports">The lamports used to create the Program account.</param>
     /// <param name="maximumProgramLength">The maximum program-data length.</param>
-    /// <param name="closeBuffer">Whether deployment should close the source buffer.</param>
+    /// <param name="closeBuffer">Must be <c>true</c>; loader v3 interface 9.0.0 always drains the source buffer.</param>
     /// <returns>The System create instruction followed by the deploy instruction.</returns>
+    /// <exception cref="ArgumentException"><paramref name="closeBuffer"/> is <c>false</c>; preserving the buffer is unsupported.</exception>
     public static Instruction[] DeployWithMaximumProgramLength(
         PublicKey payer,
         PublicKey programAccount,
@@ -104,7 +105,9 @@ public static class UpgradeableBpfLoaderProgram
         ulong programLamports,
         ulong maximumProgramLength,
         bool closeBuffer = true)
-        =>
+    {
+        ValidateCloseBuffer(closeBuffer);
+        return
         [
             SystemProgram.CreateAccount(
                 payer,
@@ -120,6 +123,7 @@ public static class UpgradeableBpfLoaderProgram
                 maximumProgramLength,
                 closeBuffer)
         ];
+    }
 
     /// <summary>Builds the deploy instruction for an already allocated Program account.</summary>
     /// <param name="payer">The writable funding signer for ProgramData creation.</param>
@@ -127,8 +131,9 @@ public static class UpgradeableBpfLoaderProgram
     /// <param name="buffer">The writable source buffer.</param>
     /// <param name="upgradeAuthority">The upgrade-authority signer.</param>
     /// <param name="maximumProgramLength">The maximum program-data length.</param>
-    /// <param name="closeBuffer">Whether deployment should close the source buffer.</param>
+    /// <param name="closeBuffer">Must be <c>true</c>; loader v3 interface 9.0.0 always drains the source buffer.</param>
     /// <returns>The deploy instruction.</returns>
+    /// <exception cref="ArgumentException"><paramref name="closeBuffer"/> is <c>false</c>; preserving the buffer is unsupported.</exception>
     public static Instruction DeployInstruction(
         PublicKey payer,
         PublicKey programAccount,
@@ -136,12 +141,12 @@ public static class UpgradeableBpfLoaderProgram
         PublicKey upgradeAuthority,
         ulong maximumProgramLength,
         bool closeBuffer = true)
-        => CreateInstruction(
-            ProgramWireEncoding.Build(DeployDiscriminator, stream =>
-            {
-                ProgramWireEncoding.WriteUInt64(stream, maximumProgramLength);
-                ProgramWireEncoding.WriteByte(stream, closeBuffer ? (byte)1 : (byte)0);
-            }),
+    {
+        ValidateCloseBuffer(closeBuffer);
+        return CreateInstruction(
+            ProgramWireEncoding.Build(
+                DeployDiscriminator,
+                stream => ProgramWireEncoding.WriteUInt64(stream, maximumProgramLength)),
             [
                 AccountMeta.WritableSigner(payer),
                 AccountMeta.Writable(GetProgramDataAddress(programAccount)),
@@ -152,24 +157,26 @@ public static class UpgradeableBpfLoaderProgram
                 AccountMeta.Readonly(SystemProgram.ProgramId),
                 AccountMeta.ReadonlySigner(upgradeAuthority)
             ]);
+    }
 
     /// <summary>Upgrades a program from a populated buffer.</summary>
     /// <param name="programAccount">The writable executable Program account.</param>
     /// <param name="buffer">The writable source buffer.</param>
     /// <param name="authority">The upgrade-authority signer.</param>
     /// <param name="spill">The writable recipient of excess lamports.</param>
-    /// <param name="closeBuffer">Whether the upgrade should close the source buffer.</param>
+    /// <param name="closeBuffer">Must be <c>true</c>; loader v3 interface 9.0.0 always drains the source buffer.</param>
     /// <returns>The upgrade instruction.</returns>
+    /// <exception cref="ArgumentException"><paramref name="closeBuffer"/> is <c>false</c>; preserving the buffer is unsupported.</exception>
     public static Instruction Upgrade(
         PublicKey programAccount,
         PublicKey buffer,
         PublicKey authority,
         PublicKey spill,
         bool closeBuffer = true)
-        => CreateInstruction(
-            ProgramWireEncoding.Build(
-                UpgradeDiscriminator,
-                stream => ProgramWireEncoding.WriteByte(stream, closeBuffer ? (byte)1 : (byte)0)),
+    {
+        ValidateCloseBuffer(closeBuffer);
+        return CreateInstruction(
+            ProgramWireEncoding.Build(UpgradeDiscriminator),
             [
                 AccountMeta.Writable(GetProgramDataAddress(programAccount)),
                 AccountMeta.Writable(programAccount),
@@ -179,6 +186,7 @@ public static class UpgradeableBpfLoaderProgram
                 AccountMeta.Readonly(ClockSysvar),
                 AccountMeta.ReadonlySigner(authority)
             ]);
+    }
 
     /// <summary>Changes a buffer authority without requiring the replacement key to sign.</summary>
     /// <param name="buffer">The writable buffer.</param>
@@ -239,13 +247,14 @@ public static class UpgradeableBpfLoaderProgram
         PublicKey authority)
         => Close(buffer, recipient, authority, null, tombstone: false);
 
-    /// <summary>Closes an upgradeable-loader account or tombstones an executable program.</summary>
+    /// <summary>Closes an upgradeable-loader account and transfers its lamports to a recipient.</summary>
     /// <param name="account">The writable account to close, or ProgramData when closing a program.</param>
     /// <param name="recipient">The writable lamport recipient.</param>
     /// <param name="authority">The optional authority signer.</param>
     /// <param name="associatedProgram">The optional writable Program account paired with ProgramData.</param>
-    /// <param name="tombstone">Whether to tombstone the associated Program address.</param>
+    /// <param name="tombstone">Must be <c>false</c>; loader v3 interface 9.0.0 has no tombstone option.</param>
     /// <returns>The close instruction.</returns>
+    /// <exception cref="ArgumentException"><paramref name="tombstone"/> is <c>true</c>; tombstoning is unsupported.</exception>
     public static Instruction Close(
         PublicKey account,
         PublicKey recipient,
@@ -253,6 +262,9 @@ public static class UpgradeableBpfLoaderProgram
         PublicKey? associatedProgram,
         bool tombstone = false)
     {
+        if (tombstone)
+            throw new ArgumentException("Loader v3 interface 9.0.0 does not support tombstoning.", nameof(tombstone));
+
         var accounts = new List<AccountMeta>
         {
             AccountMeta.Writable(account),
@@ -264,9 +276,7 @@ public static class UpgradeableBpfLoaderProgram
             accounts.Add(AccountMeta.Writable(programAddress));
 
         return CreateInstruction(
-            ProgramWireEncoding.Build(
-                CloseDiscriminator,
-                stream => ProgramWireEncoding.WriteByte(stream, tombstone ? (byte)1 : (byte)0)),
+            ProgramWireEncoding.Build(CloseDiscriminator),
             accounts);
     }
 
@@ -323,6 +333,12 @@ public static class UpgradeableBpfLoaderProgram
             ProgramWireEncoding.Build(
                 isChecked ? SetAuthorityCheckedDiscriminator : SetAuthorityDiscriminator),
             accounts);
+    }
+
+    private static void ValidateCloseBuffer(bool closeBuffer)
+    {
+        if (!closeBuffer)
+            throw new ArgumentException("Loader v3 interface 9.0.0 always drains the source buffer.", nameof(closeBuffer));
     }
 
     private static Instruction CreateInstruction(byte[] data, IReadOnlyList<AccountMeta> accounts)

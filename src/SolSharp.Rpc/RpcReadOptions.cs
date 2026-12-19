@@ -74,6 +74,19 @@ public sealed record GetLeaderScheduleOptions
 
     /// <summary>The commitment level to query at.</summary>
     public Commitment? Commitment { get; init; }
+
+    /// <summary>Keys the returned schedule by vote-account address when <c>true</c>; the node defaults to validator identity. <see cref="Identity"/> always filters by validator identity.</summary>
+    public bool? KeyByVoteAccount { get; init; }
+}
+
+/// <summary>Options for <see cref="SolanaRpcClient.GetVatActiveSetRankMapAsync"/>. The node always queries finalized state.</summary>
+public sealed record GetVatActiveSetRankMapOptions
+{
+    /// <summary>Returns only this validator identity; returns the full rank map when <c>null</c>. The total stake is never filtered.</summary>
+    public PublicKey? Identity { get; init; }
+
+    /// <summary>The minimum finalized bank slot required before evaluating the request.</summary>
+    public ulong? MinContextSlot { get; init; }
 }
 
 /// <summary>Options for <see cref="SolanaRpcClient.GetLargestAccountsWithOptionsAsync(GetLargestAccountsOptions, CancellationToken)"/>.</summary>

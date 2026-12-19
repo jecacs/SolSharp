@@ -384,6 +384,7 @@ public static class VoteProgram
     /// <param name="source">The writable funding signer.</param>
     /// <param name="lamports">The deposit amount.</param>
     /// <returns>The delegator-rewards deposit instruction.</returns>
+    /// <remarks>The pinned stable Agave runtime rejects this instruction; account parity does not imply activation.</remarks>
     public static Instruction DepositDelegatorRewards(
         PublicKey voteAccount,
         PublicKey source,
@@ -392,13 +393,14 @@ public static class VoteProgram
             ProgramWireEncoding.Build(
                 DepositDelegatorRewardsDiscriminator,
                 stream => ProgramWireEncoding.WriteUInt64(stream, lamports)),
-            [AccountMeta.Writable(voteAccount), AccountMeta.WritableSigner(source)]);
+            [AccountMeta.Writable(voteAccount), AccountMeta.WritableSigner(source), AccountMeta.Readonly(SystemProgram.ProgramId)]);
 
     /// <summary>Submits a legacy vote containing recent slots.</summary>
     /// <param name="voteAccount">The writable vote account.</param>
     /// <param name="voteAuthority">The vote-authority signer.</param>
     /// <param name="vote">The vote payload.</param>
     /// <returns>The vote instruction.</returns>
+    /// <remarks>Retained for historical wire compatibility. Runtime support depends on the deployed vote program; newer runtimes may reject this legacy instruction.</remarks>
     public static Instruction Vote(PublicKey voteAccount, PublicKey voteAuthority, VoteData vote)
         => VoteInternal(VoteDiscriminator, voteAccount, voteAuthority, vote, null);
 
@@ -408,6 +410,7 @@ public static class VoteProgram
     /// <param name="vote">The vote payload.</param>
     /// <param name="proofHash">The fork-switch proof hash.</param>
     /// <returns>The vote-switch instruction.</returns>
+    /// <remarks>Retained for historical wire compatibility. Runtime support depends on the deployed vote program; newer runtimes may reject this legacy instruction.</remarks>
     public static Instruction VoteSwitch(
         PublicKey voteAccount,
         PublicKey voteAuthority,
@@ -420,6 +423,7 @@ public static class VoteProgram
     /// <param name="voteAuthority">The vote-authority signer.</param>
     /// <param name="update">The proposed tower update.</param>
     /// <returns>The update instruction.</returns>
+    /// <remarks>Retained for historical wire compatibility. Runtime support depends on the deployed vote program; newer runtimes may reject this legacy instruction.</remarks>
     public static Instruction UpdateVoteState(
         PublicKey voteAccount,
         PublicKey voteAuthority,
@@ -432,6 +436,7 @@ public static class VoteProgram
     /// <param name="update">The proposed tower update.</param>
     /// <param name="proofHash">The fork-switch proof hash.</param>
     /// <returns>The update-switch instruction.</returns>
+    /// <remarks>Retained for historical wire compatibility. Runtime support depends on the deployed vote program; newer runtimes may reject this legacy instruction.</remarks>
     public static Instruction UpdateVoteStateSwitch(
         PublicKey voteAccount,
         PublicKey voteAuthority,
@@ -450,6 +455,7 @@ public static class VoteProgram
     /// <param name="voteAuthority">The vote-authority signer.</param>
     /// <param name="update">The proposed tower update.</param>
     /// <returns>The compact update instruction.</returns>
+    /// <remarks>Retained for historical wire compatibility. Runtime support depends on the deployed vote program; newer runtimes may reject this legacy instruction.</remarks>
     public static Instruction CompactUpdateVoteState(
         PublicKey voteAccount,
         PublicKey voteAuthority,
@@ -468,6 +474,7 @@ public static class VoteProgram
     /// <param name="update">The proposed tower update.</param>
     /// <param name="proofHash">The fork-switch proof hash.</param>
     /// <returns>The compact update-switch instruction.</returns>
+    /// <remarks>Retained for historical wire compatibility. Runtime support depends on the deployed vote program; newer runtimes may reject this legacy instruction.</remarks>
     public static Instruction CompactUpdateVoteStateSwitch(
         PublicKey voteAccount,
         PublicKey voteAuthority,
@@ -486,6 +493,7 @@ public static class VoteProgram
     /// <param name="voteAuthority">The vote-authority signer.</param>
     /// <param name="tower">The tower payload.</param>
     /// <returns>The tower-sync instruction.</returns>
+    /// <remarks>Retained for historical wire compatibility. Runtime support depends on the deployed vote program; newer runtimes may reject this legacy instruction.</remarks>
     public static Instruction TowerSync(
         PublicKey voteAccount,
         PublicKey voteAuthority,
@@ -498,6 +506,7 @@ public static class VoteProgram
     /// <param name="tower">The tower payload.</param>
     /// <param name="proofHash">The fork-switch proof hash.</param>
     /// <returns>The tower-sync-switch instruction.</returns>
+    /// <remarks>Retained for historical wire compatibility. Runtime support depends on the deployed vote program; newer runtimes may reject this legacy instruction.</remarks>
     public static Instruction TowerSyncSwitch(
         PublicKey voteAccount,
         PublicKey voteAuthority,

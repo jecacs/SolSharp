@@ -4,6 +4,7 @@ using SolSharp.Core.Primitives;
 namespace SolSharp.Programs;
 
 /// <summary>Builds bincode-compatible instructions for Solana's native Stake program.</summary>
+/// <remarks>These builders retain their legacy account lists. StakeProgramCompact provides opt-in account lists for processors accepting stake-interface 5.1.1.</remarks>
 public static class StakeProgram
 {
     /// <summary>The fixed serialized size of a stake account.</summary>

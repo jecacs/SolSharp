@@ -67,6 +67,9 @@ internal sealed record SimulateTransactionConfig
 
     [JsonPropertyName("innerInstructions")]
     public bool? InnerInstructions { get; init; }
+
+    [JsonPropertyName("innerInstructionsEncoding")]
+    public string? InnerInstructionsEncoding { get; init; }
 }
 
 /// <summary>The optional post-simulation accounts requested from <c>simulateTransaction</c>.</summary>
@@ -81,8 +84,7 @@ internal sealed record SimulateTransactionAccountsConfig
 
 /// <summary>
 /// The <c>{ encoding, commitment, dataSlice }</c> configuration object of <c>getAccountInfo</c>,
-/// <c>getMultipleAccounts</c>, <c>getTokenAccountsByOwner</c>, and <c>accountSubscribe</c> (the latter
-/// three simply leave <see cref="DataSlice"/> unset).
+/// <c>getMultipleAccounts</c>, <c>getTokenAccountsByOwner</c>, and <c>accountSubscribe</c>.
 /// </summary>
 internal sealed record AccountInfoConfig
 {
@@ -120,8 +122,7 @@ internal sealed record SignaturesForAddressConfig
 
 /// <summary>
 /// The <c>getProgramAccounts</c> / <c>programSubscribe</c> configuration object (the subscription leaves
-/// <see cref="MinContextSlot"/>, <see cref="DataSlice"/>, <see cref="WithContext"/>, and
-/// <see cref="SortResults"/> unset). Filter entries are the payload records built by <see cref="AccountFilter"/>.
+/// <see cref="MinContextSlot"/>, <see cref="WithContext"/>, and <see cref="SortResults"/> unset). Filter entries are the payload records built by <see cref="AccountFilter"/>.
 /// </summary>
 internal sealed record ProgramAccountsConfig
 {
@@ -301,8 +302,21 @@ internal sealed record LeaderScheduleConfig
     [JsonPropertyName("identity")]
     public PublicKey? Identity { get; init; }
 
+    [JsonPropertyName("keyByVoteAccount")]
+    public bool? KeyByVoteAccount { get; init; }
+
     [JsonPropertyName("commitment")]
     public Commitment? Commitment { get; init; }
+}
+
+/// <summary>The <c>getVatActiveSetRankMap</c> configuration object; commitment is always finalized.</summary>
+internal sealed record VatActiveSetRankMapConfig
+{
+    [JsonPropertyName("identity")]
+    public PublicKey? Identity { get; init; }
+
+    [JsonPropertyName("minContextSlot")]
+    public ulong? MinContextSlot { get; init; }
 }
 
 /// <summary>The <c>getBlockProduction</c> configuration object.</summary>

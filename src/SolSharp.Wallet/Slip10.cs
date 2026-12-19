@@ -18,7 +18,8 @@ public static class Slip10
 
     /// <summary>Derives the 32-byte Ed25519 seed at <paramref name="path"/> from a BIP-39 <paramref name="seed"/>.</summary>
     /// <param name="seed">The BIP-39 seed (64 bytes from <see cref="Bip39.ToSeed"/>; any non-empty length is accepted).</param>
-    /// <param name="path">The derivation path, e.g. <c>m/44'/501'/0'/0'</c>; every segment must be hardened.</param>
+    /// <param name="path">The derivation path, e.g. <c>m/44'/501'/0'/0'</c>; each child segment must contain
+    /// an index from 0 to 2147483647 written using only ASCII digits, followed by a hardening apostrophe.</param>
     /// <returns>The derived 32-byte Ed25519 seed, usable with <see cref="Keypair.FromSeed"/>. It is key material: zero it after use.</returns>
     /// <exception cref="ArgumentException"><paramref name="seed"/> is empty.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="path"/> is <c>null</c>.</exception>
@@ -71,7 +72,9 @@ public static class Slip10
                 throw new FormatException(
                     $"Ed25519 (SLIP-0010) supports hardened derivation only; write \"{part}'\" instead of \"{part}\".");
 
-            if (!uint.TryParse(part.AsSpan(0, part.Length - 1), NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+            var digits = part.AsSpan(0, part.Length - 1);
+            if (digits.ContainsAnyExceptInRange('0', '9')
+                || !uint.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
                 || index >= HardenedOffset)
                 throw new FormatException($"Invalid derivation index '{part}'.");
 

@@ -184,6 +184,10 @@ public sealed record TransactionMeta : IJsonOnDeserialized
     [JsonPropertyName("computeUnitsConsumed")]
     public ulong? ComputeUnitsConsumed { get; init; }
 
+    /// <summary>The total loaded-account data size in bytes, when reported by nodes supporting this metadata field.</summary>
+    [JsonPropertyName("loadedAccountsDataSize")]
+    public uint? LoadedAccountsDataSize { get; init; }
+
     /// <summary>The transaction cost units, when reported.</summary>
     [JsonPropertyName("costUnits")]
     public ulong? CostUnits { get; init; }
@@ -274,7 +278,7 @@ public sealed record InnerInstructionGroup
     }
 }
 
-/// <summary>One compiled inner instruction, as returned with base64 transaction encoding.</summary>
+/// <summary>One compiled inner instruction, as returned with base64 transaction encoding or simulation <c>json</c> inner-instruction encoding.</summary>
 /// <seealso href="https://solana.com/docs/rpc/json-structures">Solana RPC JSON structures</seealso>
 public sealed record InnerInstruction
 {

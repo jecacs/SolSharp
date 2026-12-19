@@ -89,6 +89,7 @@ public abstract record VoteStateVersions
     public abstract bool IsUninitialized { get; }
 
     /// <summary>Decodes a V1.14.11, V3, or V4 vote account without coercing its version.</summary>
+    /// <remarks>V5 uses a separate fixed-offset layout. Decode it with VoteStateV5.Parse instead of the legacy bincode reader.</remarks>
     /// <param name="data">Vote-account data beginning with the four-byte bincode enum discriminant.</param>
     /// <returns>The exact decoded variant.</returns>
     /// <exception cref="ArgumentException">The tag, fields, option values, or bounded collection counts are invalid.</exception>
@@ -107,8 +108,9 @@ public abstract record VoteStateVersions
 
     /// <summary>Checks the exact account allocation and upstream initialization sentinel without decoding collections.</summary>
     /// <param name="data">The complete vote-account data allocation.</param>
-    /// <returns><c>true</c> for an initialized V1.14.11, V3, or V4 allocation of the exact pinned size.</returns>
+    /// <returns><c>true</c> for an initialized V1.14.11, V3, V4, or V5 allocation of the exact pinned size.</returns>
     public static bool IsCorrectSizeAndInitialized(ReadOnlySpan<byte> data) =>
+        VoteStateV5.IsCorrectSizeAndInitialized(data) ||
         VoteStateV4.IsCorrectSizeAndInitialized(data) ||
         VoteStateV3.IsCorrectSizeAndInitialized(data) ||
         VoteStateV1_14_11.IsCorrectSizeAndInitialized(data);

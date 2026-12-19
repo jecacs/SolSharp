@@ -2,7 +2,7 @@
 
 [![Security checks](https://github.com/jecacs/SolSharp/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/jecacs/SolSharp/actions/workflows/security.yml?query=branch%3Amain)
 [![CodeQL](https://github.com/jecacs/SolSharp/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/jecacs/SolSharp/actions/workflows/codeql.yml?query=branch%3Amain)
-[![Unit test coverage](https://img.shields.io/badge/unit_test_coverage-93.7%25_line-brightgreen)](https://github.com/jecacs/SolSharp/blob/v4.0.2/README.md#quality-gates)
+[![Unit test coverage](https://img.shields.io/badge/unit_test_coverage-93.7%25_line-brightgreen)](https://github.com/jecacs/SolSharp/blob/v5.0.0/README.md#quality-gates)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/jecacs/SolSharp/badge)](https://scorecard.dev/viewer/?uri=github.com/jecacs/SolSharp)
 
 A modern, contract-driven, Native AOT-ready .NET SDK for Solana — keys and signatures,
@@ -15,10 +15,30 @@ SolSharp is built for low latency with focused dependencies and a dependency-lig
 bots, indexers, or backend services that talk to Solana from .NET and care about speed
 and control, this is aimed at you.
 
+## Why upgrade from 4.x?
+
+We recommend upgrading from 4.x to 5.0.0, especially for indexers reading V1 transactions, wallets
+using mnemonic recovery, and applications relying on RPC confirmation. Follow the
+[4.x migration guide](https://github.com/jecacs/SolSharp/blob/v5.0.0/docs/USAGE.md#upgrading-from-4x)
+when updating.
+
+- **Indexers:** decode V1 messages with more than 64 inline addresses, up to the codec's 255-address
+  limit. Explicit local submission checks separately enforce the target cluster's account and byte limits.
+- **Wallets:** non-ASCII mnemonic imports fail clearly when runtime Unicode normalization is unavailable.
+  Explicit raw UTF-8 recovery APIs support historical invariant-mode wallets; verify the recovered address.
+- **RPC applications:** HTTP deadlines cover response-body reads, confirmation validates arguments and
+  status response counts, and reward models preserve block-revenue splits and VAT reward kinds.
+  Recent-blockhash confirmation distinguishes expiration from timeout or an on-chain error.
+
+The release also adds typed Token-2022 extension state and calculations, binary WebSocket slices,
+compact Stake instructions and an optimized ATA interface. Review the migration guide before
+rebuilding or signing: the V1 address-count constant and canonical loader instruction bytes changed,
+and the loader options `closeBuffer: false` and `tombstone: true` now throw.
+
 **Upgrading from 3.x:** HTTP transaction/block reads and WebSocket block subscriptions now advertise
 V1 support, and full options default `MaxSupportedTransactionVersion` to `1`. Existing base58/binary
 configurations need an explicit `0` or `null`; use base64, JSON, or jsonParsed to accept V1. The
-[4.0 migration guide](https://github.com/jecacs/SolSharp/blob/v4.0.2/docs/USAGE.md#upgrading-from-3x)
+[4.0 migration guide](https://github.com/jecacs/SolSharp/blob/v5.0.0/docs/USAGE.md#upgrading-from-3x)
 shows how to retain the previous behavior.
 
 ## Why SolSharp
@@ -26,10 +46,10 @@ shows how to retain the previous behavior.
 - **Native AOT ready.** Source-generated JSON (no reflection), trimmable, AOT-clean — ship a
   self-contained native binary with instant startup. CI runs a native-compiled smoke test on every push
   and pull request targeting `main`.
-- **Full pinned RPC coverage.** The complete applicable non-admin JSON-RPC HTTP surface from the pinned Agave revision, including reads, send/simulate, airdrop,
+- **Typed RPC clients.** HTTP JSON-RPC covers reads, submission, simulation, airdrops,
   batching, and multiplexed WebSocket subscriptions with automatic reconnect. Explicit account/program
   subscription options preserve the effective legacy binary, base58, base64, `jsonParsed` fallback, and
-  `base64+zstd` response union without publishing no-op Agave fields.
+  `base64+zstd` response union. Server version and configuration determine which calls and notifications are available.
 - **Wire-level control.** Spec-accurate legacy, v0, and feature-gated SIMD-0385 V1 transaction building,
   signing, and decoding —
   money-critical encodings are checked against exact vectors from pinned Rust contracts, not only
@@ -39,7 +59,7 @@ shows how to retain the previous behavior.
   PoP-gated same-message BLS aggregation,
   and domain-separated Solana off-chain messages.
 - **Traceable parity.** Exact upstream commit pins, coverage boundaries, and exclusions are published
-  in the [Rust parity matrix](https://github.com/jecacs/SolSharp/blob/v4.0.2/docs/RUST_PARITY.md); SolSharp
+  in the [Rust parity matrix](https://github.com/jecacs/SolSharp/blob/v5.0.0/docs/RUST_PARITY.md); SolSharp
   is independently written and is not an official Anza/Solana product.
 - **Purposeful dependencies.** A dependency-light Core, allocation-free hot paths and span-based APIs;
   the RPC resilience pipeline and vetted Ed25519/BLS backends are included deliberately.
@@ -55,25 +75,43 @@ shows how to retain the previous behavior.
 
 ## Compared with Solnet and the official Rust contracts
 
-Solnet is an established, ecosystem-oriented .NET SDK. This compact comparison uses its
-[published 8.7.0 release](https://github.com/bmresearch/Solnet/commit/e8df87bdb2006376ba3eea9e1d3b857c84fc5685);
-SolSharp is release 4.0.2; the reference column is the pinned
-[official Rust parity matrix](https://github.com/jecacs/SolSharp/blob/v4.0.2/docs/RUST_PARITY.md).
+Solnet is an established, ecosystem-oriented .NET SDK. The SolSharp 5.0.0 column uses the
+[official Rust parity matrix](https://github.com/jecacs/SolSharp/blob/v5.0.0/docs/RUST_PARITY.md),
+including the [Agave 4.5.0 HTTP server](https://github.com/anza-xyz/agave/blob/889c59a6add6f8f9ee10aa604d8efd93cd788353/rpc/src/rpc.rs)
+and [PubSub server](https://github.com/anza-xyz/agave/blob/889c59a6add6f8f9ee10aa604d8efd93cd788353/rpc/src/rpc_pubsub.rs).
+Solnet figures retain the historical audit of its
+[published 8.7.0 release](https://github.com/bmresearch/Solnet/commit/e8df87bdb2006376ba3eea9e1d3b857c84fc5685)
+and [source snapshot `ebec9e1`](https://github.com/bmresearch/Solnet/commit/ebec9e1a3b708dbe86d103dd8fcf869d0cd923b6).
+They do not describe newer Solnet versions. The historical **50/53** RPC count uses the older
+[53-method Agave client enum](https://github.com/anza-xyz/agave/blob/ab6553293094e59dee7d3e7c928c7fa1023d0684/rpc-client-types/src/request.rs#L12-L75);
+it has not been recounted against the 54-method Agave 4.5.0 server.
 
-| Capability | Official Rust SDK / Agave | SolSharp 4.0.2 | Solnet published 8.7.0 |
+| Capability | Official Rust SDK / Agave | SolSharp 5.0.0 | Solnet audited packages/source snapshots |
 | --- | --- | --- | --- |
 | **Transactions** | Legacy, V0, feature-gated SIMD-0385 V1 | Legacy/V0/V1 exact wire build, parse, signing, validation, and decompilation | Legacy/V0; the published decoder rejects versions above 0 |
-| **RPC / PubSub** | 53 applicable request variants; nine subscription families and their effective config unions | 53/53 RPC; 9/9 PubSub, including exact HTTP/WS account-encoding unions, effective `SubscribeAccountWithOptionsAsync` / `SubscribeProgramWithOptionsAsync` configs, early signature events, and V1 reads by default | 50/53 RPC; 6/9 PubSub families |
-| **Programs** | Canonical native and SPL crates | Deep native/SPL coverage, extensive Token-2022 interfaces, typed state/instruction decoders | Broader ecosystem program set; published package predates repository-head Token-2022 additions |
+| **HTTP RPC** | 54 HTTP method names on Agave 4.5.0 | 54/54 names, including `getVatActiveSetRankMap`, typed options/results, bounded reads, batching, confirmation and V1 reads by default | Historical 50/53 against the older client-enum baseline at the audited source snapshot |
+| **PubSub** | Nine subscribe names on Agave 4.5.0; excludes unsubscribe names | 9/9 names, including the legacy vote API, binary slices, parsed account/program forms, early signature events and V1 block reads | Six families at the audited source snapshot: account, program, logs, signature, slot and root |
+| **Programs** | Canonical native and SPL crates | Deep native/SPL coverage, extensive Token-2022 interfaces, typed state/instruction decoders | Broader ecosystem program set; the audited source snapshot adds an initial Token-2022 surface beyond the published package |
 | **Offline signing** | Fixed slots, signer/presigner/null-signer, partial signing and verification | Typed fixed slots, partial/all signing, verified external signatures, `Presigner` / `NullSigner` | Partial signing and externally supplied signatures |
 | **Deployment** | Native Rust crates | One package, generated JSON metadata, declared AOT compatibility, native-publish CI | Five modular packages; no published solution-wide AOT/trimming contract |
-| **Provenance** | Authoritative source | Seven immutable base pins, a scoped RPC freshness extension, and byte-level KATs | No immutable upstream revision matrix in published documentation |
+| **Provenance** | Authoritative source | Immutable base and scoped contract revisions, plus byte-level KATs | No immutable upstream revision matrix in audited documentation |
 
-Solnet repository head contains newer unreleased work; in particular, its current class named V1 does not yet
-use the pinned SIMD-0385 message body and message-first signature envelope. The full evidence-linked comparison
-is in the [repository README](https://github.com/jecacs/SolSharp/blob/v4.0.2/README.md#how-it-compares-to-solnet).
+Counts describe API names, not runtime availability. Agave 4.5.0 can accept `voteSubscribe` without
+ever emitting votes and aliases `allWithVotes` to `all`; the pinned development successor removes both
+and six deprecated HTTP scans. See
+[node and program availability](https://github.com/jecacs/SolSharp/blob/v5.0.0/docs/RUST_PARITY.md#node-and-program-availability).
+
+The full comparison, including the exact revisions and counting scope,
+is in the [repository README](https://github.com/jecacs/SolSharp/blob/v5.0.0/README.md#how-it-compares-to-solnet).
 
 ## Quick start
+
+SolSharp 5.0.0 targets `net10.0` and follows .NET 10 servicing updates. A migration to .NET 11 is
+not currently planned. Install the single package:
+
+```bash
+dotnet add package SolSharp --version 5.0.0
+```
 
 ```csharp
 using SolSharp.Rpc;
@@ -114,13 +152,14 @@ var accountChanges = await ws.SubscribeAccountWithOptionsAsync(
 
 ## Learn more
 
-- [Usage guide](https://github.com/jecacs/SolSharp/blob/v4.0.2/docs/USAGE.md) — a task-oriented
+- [Usage guide](https://github.com/jecacs/SolSharp/blob/v5.0.0/docs/USAGE.md) — a task-oriented
   cookbook: keys, export, mnemonics, signed off-chain messages, reads, SPL token state, priority fees, v0 + address lookup
   tables, SIMD-0385 V1, durable nonces, decoding transactions, subscriptions, batching, and confirmation.
 - [GitHub repository](https://github.com/jecacs/SolSharp)
-- [Changelog](https://github.com/jecacs/SolSharp/blob/v4.0.2/CHANGELOG.md)
-- [Upstream parity and provenance](https://github.com/jecacs/SolSharp/blob/v4.0.2/docs/RUST_PARITY.md)
-- [Third-party notices](https://github.com/jecacs/SolSharp/blob/v4.0.2/THIRD_PARTY_NOTICES.md)
+- [5.0.0 release and package provenance](https://github.com/jecacs/SolSharp/releases/tag/v5.0.0)
+- [Changelog](https://github.com/jecacs/SolSharp/blob/v5.0.0/CHANGELOG.md)
+- [Upstream parity and provenance](https://github.com/jecacs/SolSharp/blob/v5.0.0/docs/RUST_PARITY.md)
+- [Third-party notices](https://github.com/jecacs/SolSharp/blob/v5.0.0/THIRD_PARTY_NOTICES.md)
 
 ## Security
 
@@ -135,5 +174,5 @@ BLS operations use the packaged native `blst` backend on `linux-x64`, `linux-arm
 `osx-arm64`, and `win-x64`. Other RIDs can use the rest of SolSharp, but cannot call its BLS API.
 
 To report a vulnerability, use the
-[security policy](https://github.com/jecacs/SolSharp/blob/v4.0.2/SECURITY.md) — private reporting,
+[security policy](https://github.com/jecacs/SolSharp/blob/v5.0.0/SECURITY.md) — private reporting,
 not a public issue.

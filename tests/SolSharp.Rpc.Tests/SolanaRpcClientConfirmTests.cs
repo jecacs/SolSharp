@@ -211,6 +211,55 @@ public static class SolanaRpcClientConfirmTests
         }
 
         [Test]
+        public async Task ConfirmedFailure_ReturnsStatusWithoutThrowing()
+        {
+            // Arrange
+            var (client, _) = Make(
+                """{"jsonrpc":"2.0","result":{"context":{"slot":1},"value":[{"slot":10,"confirmations":5,"status":{"Err":"AccountNotFound"},"err":"AccountNotFound","confirmationStatus":"confirmed"}]},"id":1}""");
+
+            // Act
+            var status = await client.ConfirmTransactionAsync("Sig111");
+
+            // Assert
+            status.IsError.Should().BeTrue();
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task InvalidCommitmentOrTimeout_ThrowsBeforeRequest(bool invalidCommitment)
+        {
+            // Arrange
+            var (client, handler) = Make(ConfirmedStatus);
+
+            // Act
+            var act = () => client.ConfirmTransactionAsync(
+                "Sig111",
+                invalidCommitment ? (Commitment)99 : Commitment.Confirmed,
+                invalidCommitment ? null : TimeSpan.FromSeconds(-2));
+
+            // Assert
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+            handler.CapturedRequestBody.Should().BeNull();
+        }
+
+        [Test]
+        public async Task CancelledCaller_TakesPrecedenceOverZeroTimeoutWithoutRequest()
+        {
+            // Arrange
+            var (client, handler) = Make(ConfirmedStatus);
+            using var cancellation = new CancellationTokenSource();
+            await cancellation.CancelAsync();
+            var token = cancellation.Token;
+
+            // Act
+            var act = () => client.ConfirmTransactionAsync("Sig111", timeout: TimeSpan.Zero, cancellationToken: token);
+
+            // Assert
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            handler.CapturedRequestBody.Should().BeNull();
+        }
+
+        [Test]
         public async Task ThrowsTimeoutWhenUnconfirmed()
         {
             // Arrange
@@ -324,6 +373,41 @@ public static class SolanaRpcClientConfirmTests
 
             // Assert
             signature.Should().Be("Sig111");
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task InvalidCommitmentOrTimeout_ThrowsBeforeSubmission(bool invalidCommitment)
+        {
+            // Arrange
+            var (client, handler) = Make(ConfirmedStatus);
+
+            // Act
+            var act = () => client.SendAndConfirmTransactionAsync(
+                [1],
+                commitment: invalidCommitment ? (Commitment)99 : Commitment.Confirmed,
+                timeout: invalidCommitment ? null : TimeSpan.FromSeconds(-2));
+
+            // Assert
+            await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
+            handler.CapturedRequestBody.Should().BeNull();
+        }
+
+        [Test]
+        public async Task CancelledCaller_DoesNotSubmit()
+        {
+            // Arrange
+            var (client, handler) = Make(ConfirmedStatus);
+            using var cancellation = new CancellationTokenSource();
+            await cancellation.CancelAsync();
+            var token = cancellation.Token;
+
+            // Act
+            var act = () => client.SendAndConfirmTransactionAsync([1], cancellationToken: token);
+
+            // Assert
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            handler.CapturedRequestBody.Should().BeNull();
         }
 
         [Test]

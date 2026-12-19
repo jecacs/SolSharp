@@ -128,6 +128,7 @@ public static partial class TokenProgram
             case 46:
                 if (!payload.IsEmpty)
                     decoded.ExtensionInstructionDiscriminator = payload[0];
+                decoded.ExtensionData = Token2022Program.DecodeExtensionPayload(discriminator, decoded.Payload);
                 break;
             case 45:
                 if (!TryReadCompactOptionalAmount(payload, out var optionalAmount))
@@ -346,7 +347,7 @@ public sealed class DecodedTokenBatchEntry
 
 /// <summary>
 /// A decoded SPL Token or Token-2022 instruction. Common fixed fields are exposed in typed form while
-/// extension-specific POD bytes remain available through <see cref="Payload"/>.
+/// extension fields are available through <see cref="ExtensionData"/> when strictly valid.
 /// </summary>
 public sealed class DecodedTokenInstruction
 {
@@ -370,6 +371,12 @@ public sealed class DecodedTokenInstruction
 
     /// <summary>The inner one-byte discriminator for a Token-2022 extension instruction, when present.</summary>
     public byte? ExtensionInstructionDiscriminator { get; internal set; }
+
+    /// <summary>
+    /// Strictly decoded extension fields, or <c>null</c> when this is not an extension instruction or its
+    /// fields are invalid. Raw extension classification and <see cref="Payload"/> remain available in either case.
+    /// </summary>
+    public TokenExtensionInstructionData? ExtensionData { get; internal set; }
 
     /// <summary>An amount decoded from a standard token instruction.</summary>
     public ulong? Amount { get; internal set; }

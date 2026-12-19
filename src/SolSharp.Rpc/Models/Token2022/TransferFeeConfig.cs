@@ -18,6 +18,53 @@ public sealed record TransferFee
     /// <summary>The fee rate in basis points of the transfer amount (100 = 1%).</summary>
     public required ushort BasisPoints { get; init; }
 
+    /// <summary>Calculates the fee, rounded up to a base unit and capped at <see cref="MaximumFee"/>.</summary>
+    /// <param name="preFeeAmount">The transfer amount before deducting fees.</param>
+    /// <returns>The fee, or <c>null</c> if the uncapped fee overflows a <see cref="ulong"/>.</returns>
+    public ulong? CalculateFee(ulong preFeeAmount)
+    {
+        if (BasisPoints == 0 || preFeeAmount == 0)
+            return 0;
+
+        var rawFee = checked((((UInt128)preFeeAmount * BasisPoints) + 9_999) / 10_000);
+        return rawFee > ulong.MaxValue ? null : Math.Min((ulong)rawFee, MaximumFee);
+    }
+
+    /// <summary>Calculates the amount received after deducting the transfer fee.</summary>
+    /// <param name="preFeeAmount">The transfer amount before deducting fees.</param>
+    /// <returns>The net amount, or <c>null</c> if fee calculation fails or the fee exceeds the input.</returns>
+    public ulong? CalculatePostFeeAmount(ulong preFeeAmount)
+        => CalculateFee(preFeeAmount) is { } fee && fee <= preFeeAmount ? checked(preFeeAmount - fee) : null;
+
+    /// <summary>Calculates the smallest gross amount that produces the specified net amount.</summary>
+    /// <param name="postFeeAmount">The required amount after deducting fees.</param>
+    /// <returns>The gross amount, or <c>null</c> if the rate is invalid or the result overflows.</returns>
+    public ulong? CalculatePreFeeAmount(ulong postFeeAmount)
+    {
+        if (BasisPoints == 0 || postFeeAmount == 0)
+            return postFeeAmount;
+
+        if (BasisPoints > 10_000)
+            return null;
+
+        if (BasisPoints == 10_000)
+            return MaximumFee <= ulong.MaxValue - postFeeAmount ? checked(postFeeAmount + MaximumFee) : null;
+
+        var denominator = (UInt128)(10_000 - BasisPoints);
+        var rawAmount = checked((((UInt128)postFeeAmount * 10_000) + denominator - 1) / denominator);
+        if (checked(rawAmount - postFeeAmount) >= MaximumFee)
+            return MaximumFee <= ulong.MaxValue - postFeeAmount ? checked(postFeeAmount + MaximumFee) : null;
+
+        return rawAmount <= ulong.MaxValue ? (ulong)rawAmount : null;
+    }
+
+    /// <summary>Calculates the fee for the smallest gross amount producing the specified net amount.</summary>
+    /// <param name="postFeeAmount">The required amount after deducting fees.</param>
+    /// <returns>The fee, or <c>null</c> if the gross amount or fee cannot be calculated.</returns>
+    /// <remarks>Rounding means this need not equal the fee charged for a larger input with the same net amount.</remarks>
+    public ulong? CalculateInverseFee(ulong postFeeAmount)
+        => CalculatePreFeeAmount(postFeeAmount) is { } preFeeAmount ? CalculateFee(preFeeAmount) : null;
+
     internal static TransferFee Decode(ReadOnlySpan<byte> data) => new()
     {
         Epoch = BinaryPrimitives.ReadUInt64LittleEndian(data),
@@ -55,6 +102,18 @@ public sealed record TransferFeeConfig
     /// <returns><see cref="NewerTransferFee"/> once its epoch is reached; <see cref="OlderTransferFee"/> before that.</returns>
     public TransferFee GetEpochFee(ulong epoch)
         => epoch >= NewerTransferFee.Epoch ? NewerTransferFee : OlderTransferFee;
+
+    /// <summary>Calculates the transfer fee using the schedule active at the specified epoch.</summary>
+    /// <param name="epoch">The epoch at which to select the fee schedule.</param>
+    /// <param name="preFeeAmount">The transfer amount before deducting fees.</param>
+    /// <returns>The fee, or <c>null</c> if it cannot be represented.</returns>
+    public ulong? CalculateEpochFee(ulong epoch, ulong preFeeAmount) => GetEpochFee(epoch).CalculateFee(preFeeAmount);
+
+    /// <summary>Calculates the inverse fee using the schedule active at the specified epoch.</summary>
+    /// <param name="epoch">The epoch at which to select the fee schedule.</param>
+    /// <param name="postFeeAmount">The required amount after deducting fees.</param>
+    /// <returns>The fee on the smallest suitable gross amount, or <c>null</c> if calculation fails.</returns>
+    public ulong? CalculateInverseEpochFee(ulong epoch, ulong postFeeAmount) => GetEpochFee(epoch).CalculateInverseFee(postFeeAmount);
 
     internal static TransferFeeConfig Decode(ReadOnlySpan<byte> data) => new()
     {

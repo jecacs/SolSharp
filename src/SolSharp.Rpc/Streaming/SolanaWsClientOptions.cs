@@ -23,16 +23,21 @@ public sealed record SolanaWsClientOptions
     public int MaxReconnectAttempts { get; init; }
 
     /// <summary>
-    /// The maximum time to wait for a subscribe acknowledgement before failing that subscription. The
-    /// default is 30 seconds. This timeout is always finite so one missing acknowledgement cannot block
-    /// reconnect replay for every subscription behind it.
+    /// The maximum total time to establish a subscription, including the send queue, physical send and
+    /// acknowledgement. The default is 30 seconds. Each outbound send, including unsubscribe cleanup,
+    /// also has this finite deadline; a stalled physical send ends the connection. Cleanup waits for
+    /// already-sent compatible subscription replies before unsubscribing a potentially shared ID, and
+    /// ends the connection if those replies do not arrive within this deadline. Caller cancellation
+    /// stops only that subscriber's wait, leaving a shared send owned by the connection. A missing
+    /// acknowledgement cannot block reconnect replay for every subscription behind it.
     /// </summary>
     public TimeSpan SubscriptionAckTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// The maximum number of subscription requests whose acknowledgements may be outstanding on one
     /// connection. This includes compact records retained after a local timeout or cancellation so a
-    /// late successful acknowledgement can still be unsubscribed. The default is 1,024.
+    /// late successful acknowledgement can still be unsubscribed. This also bounds outstanding
+    /// unsubscribe cleanup operations; exceeding that cleanup bound ends the connection. The default is 1,024.
     /// </summary>
     public int MaxPendingSubscriptionRequests { get; init; } = 1024;
 

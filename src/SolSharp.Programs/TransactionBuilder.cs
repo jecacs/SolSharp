@@ -16,6 +16,7 @@ public sealed class TransactionBuilder
     private string? _recentBlockhash;
     private Instruction? _nonceAdvance;
     private TransactionConfigV1 _v1Config = new();
+    private TransactionAdmissionOptionsV1? _v1AdmissionOptions;
 
     /// <summary>Appends an instruction to the transaction.</summary>
     /// <param name="instruction">The instruction to add.</param>
@@ -136,6 +137,22 @@ public sealed class TransactionBuilder
         return this;
     }
 
+    /// <summary>Opts V1 builds into local admission checks before signing.</summary>
+    /// <param name="options">The target cluster's known account-limit feature activations.</param>
+    /// <returns>This builder, so calls can be chained.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="options"/> is <c>null</c>.</exception>
+    /// <remarks>
+    /// Applies to <see cref="BuildMessageV1"/> and <see cref="BuildV1"/> only. Without this call, V1 builds
+    /// enforce the strict codec constraints but do not check cluster account-lock or transaction-size
+    /// limits. The caller must establish feature activation; this check cannot guarantee acceptance.
+    /// </remarks>
+    public TransactionBuilder SetV1AdmissionOptions(TransactionAdmissionOptionsV1 options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _v1AdmissionOptions = options;
+        return this;
+    }
+
     /// <summary>Compiles the collected instructions into an unsigned <see cref="Message"/>.</summary>
     /// <returns>The compiled message.</returns>
     /// <exception cref="InvalidOperationException">
@@ -206,7 +223,8 @@ public sealed class TransactionBuilder
     /// No fee payer or lifetime specifier was set, no instruction is present, or address lookup tables were
     /// supplied even though V1 stores all addresses inline.
     /// </exception>
-    /// <exception cref="ArgumentException">The message or configuration exceeds a V1 wire limit.</exception>
+    /// <exception cref="ArgumentException">The message or configuration exceeds a strict V1 codec limit.</exception>
+    /// <exception cref="FormatException">An opted-in admission check fails.</exception>
     /// <remarks>
     /// If <see cref="SetV1Config"/> was not called, the message uses an empty configuration whose
     /// compute-unit and loaded-account-data limits are zero and is normally unsuitable for submission.
@@ -225,7 +243,8 @@ public sealed class TransactionBuilder
     /// No fee payer or signer or lifetime specifier was set, no instruction is present, or address lookup
     /// tables were supplied even though V1 stores all addresses inline.
     /// </exception>
-    /// <exception cref="ArgumentException">A signer is not required, or the message/configuration exceeds a V1 limit.</exception>
+    /// <exception cref="ArgumentException">A signer is not required, or the message/configuration exceeds a strict V1 codec limit.</exception>
+    /// <exception cref="FormatException">An opted-in admission check fails before signing.</exception>
     /// <remarks>
     /// If <see cref="SetV1Config"/> was not called, the transaction uses an empty configuration whose
     /// compute-unit and loaded-account-data limits are zero and is normally unsuitable for submission.
@@ -282,6 +301,9 @@ public sealed class TransactionBuilder
         if (_lookupTables.Count != 0)
             throw new InvalidOperationException("V1 messages do not support address lookup tables; clear them before building V1.");
 
-        return MessageV1.Compile(feePayer, _recentBlockhash, EffectiveInstructions(), _v1Config);
+        var message = MessageV1.Compile(feePayer, _recentBlockhash, EffectiveInstructions(), _v1Config);
+        if (_v1AdmissionOptions is { } admissionOptions)
+            message.ValidateForSubmission(admissionOptions);
+        return message;
     }
 }

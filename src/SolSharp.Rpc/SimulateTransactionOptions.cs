@@ -35,6 +35,14 @@ public sealed record SimulateTransactionOptions
     /// </summary>
     public RpcAccountEncoding AccountsEncoding { get; init; } = RpcAccountEncoding.Base64;
 
-    /// <summary>Requests parsed inner instructions from the simulation. Default <c>false</c>.</summary>
+    /// <summary>Requests inner instructions from the simulation. Default <c>false</c>.</summary>
     public bool InnerInstructions { get; init; }
+
+    /// <summary>
+    /// Encoding for inner instructions: <see cref="RpcTransactionEncoding.Json"/> returns compiled account
+    /// indices and <see cref="RpcTransactionEncoding.JsonParsed"/> returns parsed or partially decoded instructions.
+    /// The node defaults to <c>jsonParsed</c> when <c>null</c>. Other encodings are rejected, even when
+    /// <see cref="InnerInstructions"/> is <c>false</c>.
+    /// </summary>
+    public RpcTransactionEncoding? InnerInstructionsEncoding { get; init; }
 }
